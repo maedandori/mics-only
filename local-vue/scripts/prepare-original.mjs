@@ -528,3 +528,26 @@ patchWeekly7Days(root);
 const {patchPastelLocal}=await import('./patch-pastel-local.mjs');
 patchPastelLocal(root);
 console.log('Prepared '+count+' original MICS Vue assets for local JSON and offline bundling');
+
+ // Exact versioned snapshot of the canonical online schedule engine.
+ for(const name of ['schedule-core.js','mics-color-match.js','excel-daily-drying.js']){
+  writeFileSync(resolve(root,'js',name),readFileSync(resolve('shared-schedule-core',name),'utf8'));
+ }
+ const sharedCommon=readFileSync(commonPath,'utf8');
+ function renameShared(s,name){
+  const anchor='export function '+name+'(';
+  if(s.split(anchor).length!==2)throw Error('Shared schedule core anchor '+name);
+  return s.replace(anchor,'function legacy'+name+'(');
+ }
+ let rewritten=sharedCommon;
+ for(const name of ['extractColor','detectChangeTypes','annotateScheduleChanges','extractDryingMold'])rewritten=renameShared(rewritten,name);
+ writeFileSync(commonPath,rewritten+`\nimport {resolveAliasColor as sharedColor} from './mics-color-match.js';
+ import {annotateSchedule as coreAnnotate,detectScheduleChange as coreDetect,scheduleResolvers as coreResolvers} from './schedule-core.js';
+ import {dryingAliasLabel as sharedDryingAlias} from './excel-daily-drying.js';
+ export function extractColor(row,cfg=null){return sharedColor(row,(cfg||getAliasConfig())?.color||[]);}
+ export function detectChangeTypes(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,cfg=null){
+  return coreDetect(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,coreResolvers(cfg||getAliasConfig()));
+ }
+ export function annotateScheduleChanges(rows,cfg=null){return coreAnnotate(rows,coreResolvers(cfg||getAliasConfig()));}
+ export function extractDryingMold(row,cfg=null){return sharedDryingAlias(row,(cfg||getAliasConfig()).drying);}
+ `);

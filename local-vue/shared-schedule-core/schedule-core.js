@@ -1,0 +1,92 @@
+// Canonical, side-effect-free schedule transition engine shared by Worker and browser.
+import {buildColorRules,resolveColorRule,normalizeColorText} from './mics-color-match.js';
+export const normalizeMold=v=>normalizeColorText(v).replace(/[-_](?:BPP|[A-Z]{1,3}\d*)$/,'');
+export const isSample=row=>/サンプル|テスト|TEST/i.test([row?.color,row?.product_name,row?.mold_name].join(' ').normalize('NFKC'));
+export function matchScheduleAlias(value,groups=[]){
+ const text=normalizeColorText(value), matches=[];
+ for(const group of Array.isArray(groups)?groups:[]){
+  const canonical=String(group?.canonical??'').trim();
+  if(!canonical)continue;
+  for(const raw of [canonical,...(Array.isArray(group.aliases)?group.aliases:[])]){
+   const token=normalizeColorText(raw);
+   if(!token)continue;
+   const ascii=/^[A-Z0-9]+$/.test(token);
+   const found=ascii?new RegExp('(?:^|[^A-Z0-9])'+token+'(?=$|[^A-Z0-9])').test(String(value??'').normalize('NFKC').toUpperCase()):text.includes(token);
+   if(found)matches.push({canonical,token});
+  }
+ }
+ return matches.sort((a,b)=>b.token.length-a.token.length)[0]?.canonical||'';
+}
+export function scheduleResolvers(cfg={},rules=buildColorRules(cfg.color)){
+ return {
+  color:row=>resolveColorRule(row,rules)?.label||'',
+  stamp:row=>matchScheduleAlias(row?.product_name,cfg.stamp),
+  moldAlias:row=>matchScheduleAlias([row?.product_name,row?.mold_name].join(' '),cfg.mold)
+ };
+}
+export function transitionTypes(previous,next){
+ if(!previous?.mold||next.sample)return [];
+ const types=[];
+ const moldChanged=Boolean(next.mold&&(normalizeMold(previous.mold)!==normalizeMold(next.mold)||
+  (previous.moldAlias&&next.moldAlias&&normalizeColorText(previous.moldAlias)!==normalizeColorText(next.moldAlias))));
+ if(moldChanged)types.push('型替え');
+ if(previous.color&&next.color&&normalizeColorText(previous.color)!==normalizeColorText(next.color))types.push('色替え');
+ if(moldChanged){if(next.stamp)types.push('刻印確認');}
+ else if(next.hasMold&&(previous.stamp||next.stamp)&&normalizeColorText(previous.stamp)!==normalizeColorText(next.stamp))types.push('刻印替え');
+ return types;
+}
+function describe(row,resolvers){
+ const sample=isSample(row);
+ return {sample,mold:row?.mold_no||'',hasMold:Boolean(row?.mold_no),
+  moldName:row?.mold_name||'',color:sample?'':resolvers.color(row),
+  stamp:sample?'':resolvers.stamp(row),moldAlias:sample?'':resolvers.moldAlias(row)};
+}
+export function detectScheduleChange(prevMold,prevColor,row,prevStamp,prevMoldAlias,resolvers){
+ if(!row)return [];
+ return transitionTypes({mold:prevMold,color:prevColor,stamp:prevStamp,moldAlias:prevMoldAlias},describe(row,resolvers));
+}
+// Input order is production order. Forecasting must not reorder transitions.
+export function annotateSchedule(rows,resolvers){
+ let previous={mold:'',moldName:'',color:'',stamp:'',moldAlias:''};
+ return (rows||[]).map(r=>{
+  const current=describe(r,resolvers),p=previous;
+  const types=transitionTypes(p,current);
+  if(!current.sample){
+   previous={...p,color:current.color};
+   if(current.hasMold)previous={...current};
+  }
+  return {r,types,prevMold:p.mold,prevMoldName:p.moldName,prevColor:p.color,
+   curColor:current.color,prevStamp:p.stamp,curStamp:current.stamp,
+   prevMoldAlias:p.moldAlias,curMoldAlias:current.moldAlias};
+ });
+}
+export function sortSchedule(rows){
+ return [...rows].sort((a,b)=>String(a?.start_at||'').localeCompare(String(b?.start_at||''))||
+  String(a?.sequence??'').localeCompare(String(b?.sequence??''),undefined,{numeric:true}));
+}
+
+// Factory JST and exact-order carryover, shared across schedule views.
+export const scheduleEpoch=value=>Date.parse(String(value||'').replace(' ','T')+'+09:00');
+export const shiftDateOffset=(day,offset)=>new Date(Date.parse(day+'T00:00:00Z')+offset*86400000).toISOString().slice(0,10);
+export const isActiveChange=live=>['100','410','440','490'].includes(String(live?.status_code||''));
+export const sameActiveOrder=(row,live)=>Boolean(row?.order_no&&live?.order_no&&String(row.order_no)===String(live.order_no)&&isActiveChange(live));
+export function scheduleShiftWindow(date,shift){
+ if(shift==='day')return {start:date+' 07:30:00',end:date+' 19:00:00',lookbackStart:date+' 07:00:00'};
+ return {start:date+' 19:00:00',end:shiftDateOffset(date,1)+' 07:30:00',lookbackStart:date+' 18:30:00'};
+}
+export function schedulePreShift(row,window,nowMs,live){
+ const at=String(row?.start_at||'');
+ if(at<window.lookbackStart||at>=window.start)return null;
+ const scheduled=scheduleEpoch(at);
+ if(!Number.isFinite(scheduled))return null;
+ if(scheduled>=nowMs)return {carryover:false,status:''};
+ return sameActiveOrder(row,live)?{carryover:true,status:String(live.status_code)}:null;
+}
+export function activePriorSchedule(items,window,nowMs,live,date){
+ if(!isActiveChange(live)||nowMs<scheduleEpoch(window.lookbackStart)||nowMs>=scheduleEpoch(window.end))return null;
+ return items.filter(item=>{
+  const row=item.row||item.r;
+  return row&&!isSample(row)&&sameActiveOrder(row,live)&&row.start_at<window.start&&
+   row.start_at>=shiftDateOffset(date,-1)+' 07:30:00'&&scheduleEpoch(row.start_at)<=nowMs;
+ }).sort((a,b)=>String((b.row||b.r).start_at).localeCompare(String((a.row||a.r).start_at)))[0]||null;
+}
