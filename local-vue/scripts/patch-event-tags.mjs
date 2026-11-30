@@ -61,6 +61,7 @@ export function patchEventTags(root){
       ['PC', /(^|[^A-Z0-9])PC(?=$|[^A-Z0-9])/],
       ['ナイロン', /ナイロン|(^|[^A-Z0-9])NYLON(?=$|[^A-Z0-9])/],
       ['AS', /(^|[^A-Z0-9])AS(?=$|[^A-Z0-9])/],
+      ['H-50', /(^|[^A-Z0-9])H-50(?=$|[^A-Z0-9])/],
     ];
     function detectDryingResins(r) {
       const raw = [
