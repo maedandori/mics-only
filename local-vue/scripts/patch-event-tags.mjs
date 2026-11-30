@@ -54,31 +54,8 @@ export function patchEventTags(root){
   let count=0;
   s=s.replace(/<span v-if="row\.drying"[^>]*>♨ 乾燥<\/span>/g,()=>{count++;return ''});
   if(count!==1)throw Error('Duplicate old modal drying badge '+count);
-  s=once(s,'    function collectMachineEvents(m) {',
-`    const DRYING_RESIN_RULES = [
-      ['ABS', /(^|[^A-Z0-9])ABS(?=$|[^A-Z0-9])/],
-      ['PS-TH21', /(^|[^A-Z0-9])PS-TH21(?=$|[^A-Z0-9])/],
-      ['PC', /(^|[^A-Z0-9])PC(?=$|[^A-Z0-9])/],
-      ['ナイロン', /ナイロン|(^|[^A-Z0-9])NYLON(?=$|[^A-Z0-9])/],
-      ['AS', /(^|[^A-Z0-9])AS(?=$|[^A-Z0-9])/],
-      ['H-50', /(^|[^A-Z0-9])H-50(?=$|[^A-Z0-9])/],
-    ];
-    function detectDryingResins(r) {
-      const raw = [
-        ...(Array.isArray(r?.material_names) ? r.material_names : []),
-        ...(Array.isArray(r?.material_details) ? r.material_details.map((x) => x?.name) : []),
-      ].filter((x) => typeof x === 'string' && x.trim().length);
-      const out = [];
-      for (const name of raw) {
-        const norm = name.normalize('NFKC').toUpperCase().replace(/[‐‑‒–—−]/g, '-');
-        for (const [label, re] of DRYING_RESIN_RULES) {
-          if (re.test(norm) && !out.includes(label)) out.push(label);
-        }
-      }
-      return out;
-    }
+  s="import {dryingMaterials as detectDryingResins} from './excel-daily-drying.js';\n"+s;
 
-    function collectMachineEvents(m) {`,'drying resin helper');
   s=once(s,'          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg)),',
 `          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg)),
           dryingResins: detectDryingResins(r),
