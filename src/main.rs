@@ -203,24 +203,9 @@ fn connect_firebird(c: &Config, password: &str) -> Result<rsfbclient::SimpleConn
     b.connect().map(Into::into).map_err(|e| e.to_string())
 }
 fn read_with_conn(c: &Config, password: &str, conn: &mut Option<rsfbclient::SimpleConnection>) -> Result<Value, String> {
-    let reused = conn.is_some();
-    if !reused {
-        *conn = Some(connect_firebird(c, password)?);
-    }
-    let db = conn.as_mut().ok_or("Firebird connection unavailable")?;
-    match read_from_db(db) {
-        Ok(v) => Ok(v),
-        Err(first_err) => {
-            *conn = None;
-            if !reused {
-                return Err(first_err);
-            }
-            let mut fresh = connect_firebird(c, password)?;
-            let v = read_from_db(&mut fresh)?;
-            *conn = Some(fresh);
-            Ok(v)
-        }
-    }
+    *conn = None;
+    let mut fresh = connect_firebird(c, password)?;
+    read_from_db(&mut fresh)
 }
 fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> {
     // Cache schema column presence once per process so 20s polls do not repeat 3 system-catalog queries.
