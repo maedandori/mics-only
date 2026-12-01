@@ -21,7 +21,9 @@ use std::{collections::BTreeMap, env, fs, net::{TcpStream,ToSocketAddrs}, thread
 const ACTIVE_SCHEDULE_SECONDS: u64 = 20;
 const FAST_PRODUCTION_SECONDS: u64 = 5;
 const CLOUD_PERSIST_SECONDS: u64 = 60;
-const STANDBY_MIRROR_SECONDS: u64 = 100;
+const STANDBY_MIRROR_SECONDS: u64 = 10;
+const STANDBY_SCHEDULE_SECONDS: u64 = 100;
+const LIVE_HEARTBEAT_SECONDS: u64 = 30;
 const PRESENCE_SECONDS: u64 = 60;
 
 fn remaining_poll_seconds(last: Option<std::time::Instant>, interval: u64) -> u64 {
@@ -517,6 +519,62 @@ fn drain_presence(inbox:&PresenceInbox,local:&local_web::LocalState){
   remote_update_request(&response,local);
  }
 }
+// One bounded latest-only slot: cloud ACKs cannot block local production reads.
+// Lease validity is checked here and again by the server.
+struct CloudJob{lease:Lease,machines:Vec<Value>,sampled_at:String,now_ms:i64}
+type CloudJobs=std::sync::Arc<(std::sync::Mutex<Option<CloudJob>>,std::sync::Condvar)>;
+fn submit_cloud_job(jobs:&CloudJobs,job:CloudJob){
+    if let Ok(mut slot)=jobs.0.lock(){*slot=Some(job);jobs.1.notify_one();}
+}
+fn clear_cloud_job(jobs:&CloudJobs){if let Ok(mut slot)=jobs.0.lock(){*slot=None;}}
+fn start_cloud_upload(c:Config,token:String,local:local_web::LocalState)->CloudJobs{
+    let jobs:CloudJobs=std::sync::Arc::new((std::sync::Mutex::new(None),std::sync::Condvar::new()));
+    let input=jobs.clone();
+    thread::spawn(move||{
+        let mut epoch=None;
+        let mut persisted:BTreeMap<i32,CloudMachineBaseline>=BTreeMap::new();
+        let mut live:BTreeMap<i32,CloudMachineBaseline>=BTreeMap::new();
+        let mut last_persist:Option<std::time::Instant>=None;
+        let mut last_live:Option<std::time::Instant>=None;
+        loop{
+            let job={
+                let Ok(slot)=input.0.lock() else{return};
+                let Ok(mut slot)=input.1.wait_while(slot,|s|s.is_none()) else{return};
+                match slot.take(){Some(j)=>j,None=>continue}
+            };
+            if !job.lease.valid(&c.agent_id)||Utc::now().timestamp_millis().saturating_sub(job.now_ms)>15000{continue}
+            if epoch!=Some(job.lease.epoch){
+                epoch=Some(job.lease.epoch);persisted.clear();live.clear();last_persist=None;last_live=None;
+            }
+            let persist_due=last_persist.is_none_or(|t|t.elapsed()>=Duration::from_secs(CLOUD_PERSIST_SECONDS));
+            let critical=job.machines.iter().any(|m|{
+                let Some(no)=m["machine_no"].as_i64().map(|n|n as i32) else{return false};
+                persisted.get(&no).is_none_or(|base|critical_machine_fingerprint(m)!=base.fingerprint
+                    || m["qty_ng"].as_i64().unwrap_or(0).max(0)!=base.qty_ng
+                    || (m["qty_remaining"].as_i64().unwrap_or(0).max(0)==0&&base.qty_remaining>0))
+            });
+            let heartbeat=last_live.is_none_or(|t|t.elapsed()>=Duration::from_secs(LIVE_HEARTBEAT_SECONDS));
+            let live_rows=if heartbeat{realtime_changed_machines(&job.machines,&BTreeMap::new(),job.now_ms)}else{realtime_changed_machines(&job.machines,&live,job.now_ms)};
+            let persist_rows=if persist_due||critical{changed_cloud_machines(&job.machines,&persisted,job.now_ms)}else{Vec::new()};
+            if !live_rows.is_empty(){
+                let payload=json!({"source":"mics-data","persist":false,"sampled_at":job.sampled_at.clone(),"machines":live_rows.iter().map(|(_,_,m)|m.clone()).collect::<Vec<_>>()});
+                match upload(&c,&token,&job.lease,payload){
+                    Ok(())=>{for (no,base,_) in live_rows{live.insert(no,base);}if heartbeat{last_live=Some(std::time::Instant::now());}local.record_sync("SYNCED");},
+                    Err(e)=>{local.record_sync("RETRY_PENDING");eprintln!("MICS_LIVE_SYNC_FAILED {e}");}
+                }
+            }
+            if !persist_rows.is_empty()&&job.lease.valid(&c.agent_id){
+                let payload=json!({"source":"mics-data","persist":true,"sampled_at":job.sampled_at,"machines":persist_rows.iter().map(|(_,_,m)|m.clone()).collect::<Vec<_>>()});
+                match upload(&c,&token,&job.lease,payload){
+                    Ok(())=>{for (no,base,_) in persist_rows{persisted.insert(no,base);}last_persist=Some(std::time::Instant::now());},
+                    Err(e)=>{local.record_sync("RETRY_PENDING");eprintln!("MICS_PERSIST_SYNC_FAILED {e}");}
+                }
+            }else if persist_due&&persist_rows.is_empty(){last_persist=Some(std::time::Instant::now());}
+        }
+    });
+    jobs
+}
+
 fn run(c: Config) -> Result<(), String> {
     // Always serve the local dashboard, even when standby is disabled or lease denied.
     let local=local_web::LocalState::new(local_web::default_snapshot_path());
@@ -537,8 +595,7 @@ fn run(c: Config) -> Result<(), String> {
     local_web::start(local.clone())?;
     #[cfg(windows)] web_update::start();
     let mut firebird_conn: Option<rsfbclient::SimpleConnection> = None;
-    let mut last_cloud_persist: Option<std::time::Instant> = None;
-    let mut realtime_cloud_state: BTreeMap<i32, CloudMachineBaseline> = BTreeMap::new();
+    
     // Fetch alias from D1 in the agent, not from the browser. Works in standby,
     // active and mirror-only modes and never blocks the web UI.
     local_web::start_alias_sync(local.clone());
@@ -562,6 +619,7 @@ fn run(c: Config) -> Result<(), String> {
             .is_some_and(|u|u.scheme()=="https"&&u.host_str().is_some()
                 &&u.username()==""&&u.password().is_none());
         let mut last_mirror:Option<std::time::Instant>=None;
+        let mut last_mirror_schedule:Option<std::time::Instant>=None;
         let presence_inbox=if valid_url{start_presence(&c,&presence_secret,&local)}else{Default::default()};
         local.set_poll_interval(STANDBY_MIRROR_SECONDS);
         loop {
@@ -570,8 +628,10 @@ fn run(c: Config) -> Result<(), String> {
                 last_mirror=Some(std::time::Instant::now());
                 local.schedule_next_poll(None);
                 if valid_url&&!mirror_secret.is_empty(){
-                    if let Err(e)=mirror::refresh(&c,&mirror_secret,&local){
-                        eprintln!("MIRROR_ONLY_CACHE_ERROR {e}");
+                    let full=polling::due(last_mirror_schedule,STANDBY_SCHEDULE_SECONDS);
+                    match mirror::refresh(&c,&mirror_secret,&local,!full){
+                        Ok(())=>{if full{last_mirror_schedule=Some(std::time::Instant::now());}},
+                        Err(e)=>eprintln!("MIRROR_ONLY_CACHE_ERROR {e}"),
                     }
                 }
             }
@@ -597,8 +657,9 @@ fn run(c: Config) -> Result<(), String> {
     );
     cloud_socket::configure(&c,&coordinator_token,&sync_token);
     let mut previous_hash = String::new();
-    let mut previous_cloud_state: BTreeMap<i32, CloudMachineBaseline> = BTreeMap::new();
+    let cloud_jobs=start_cloud_upload(c.clone(),sync_token.clone(),local.clone());
     let mut last_mirror:Option<std::time::Instant>=None;
+        let mut last_mirror_schedule:Option<std::time::Instant>=None;
     let mut schedule_polled_at:Option<std::time::Instant>=None;
     let mut materials_polled_at:Option<std::time::Instant>=None;
     let mut materials_sync_failed=false;
@@ -633,7 +694,7 @@ fn run(c: Config) -> Result<(), String> {
                 let read_grant=acquire(&c,&coordinator_token);
                 if !matches!(read_grant,Ok(Some(ref grant)) if grant.epoch==lease.epoch){
                     local.set_mode("STANDBY");local.record_sync("LEASE_LOST");
-                    firebird_conn=None;last_cloud_persist=None;previous_hash.clear();previous_cloud_state.clear();realtime_cloud_state.clear();last_data_poll=None;schedule_polled_at=None;
+                    firebird_conn=None;previous_hash.clear();last_data_poll=None;schedule_polled_at=None;clear_cloud_job(&cloud_jobs);
                     thread::sleep(Duration::from_secs(lease_wait_seconds()));continue
                 }
                 let read_started=std::time::Instant::now();
@@ -650,7 +711,7 @@ fn run(c: Config) -> Result<(), String> {
                     Ok(mut data) => {
                         if !read_grant.as_ref().ok().and_then(|g|g.as_ref()).is_some_and(|g|g.valid(&c.agent_id)){
                             local.record_sync("LEASE_LOST");
-                            firebird_conn=None;last_cloud_persist=None;previous_hash.clear();previous_cloud_state.clear();realtime_cloud_state.clear();
+                            firebird_conn=None;previous_hash.clear();clear_cloud_job(&cloud_jobs);
                             eprintln!("LEASE_EXPIRED_DURING_READ");
                         } else if data["machines"].as_array().is_none_or(|a| a.is_empty()) {
                             local.record_sync("READ_EMPTY");
@@ -662,61 +723,14 @@ fn run(c: Config) -> Result<(), String> {
                             let now_ms = now.timestamp_millis();
                             if hash != previous_hash {
                                 data["sampled_at"] = json!(now_rfc3339.clone());
-                                if let Err(e)=local.update(data.clone()){eprintln!("LOCAL_SNAPSHOT_FAILED {e}")}
-                                previous_hash = hash;
-                            }
-                            let machines_slice = data["machines"].as_array().cloned().unwrap_or_default();
-                            let persist_due = previous_cloud_state.is_empty()
-                                || last_cloud_persist.is_none_or(|t| t.elapsed() >= Duration::from_secs(CLOUD_PERSIST_SECONDS));
-                            let critical_changed = machines_slice.iter().any(|m| {
-                                let Some(no) = m["machine_no"].as_i64().map(|n| n as i32) else { return false };
-                                previous_cloud_state.get(&no).is_none_or(|base| {
-                                    critical_machine_fingerprint(m) != base.fingerprint
-                                        || m["qty_ng"].as_i64().unwrap_or(0).max(0) != base.qty_ng
-                                        || (m["qty_remaining"].as_i64().unwrap_or(0).max(0) == 0 && base.qty_remaining > 0)
-                                })
-                            });
-                            let persist_candidates = if persist_due || critical_changed {
-                                changed_cloud_machines(&machines_slice, &previous_cloud_state, now_ms)
-                            } else {
-                                Vec::new()
-                            };
-                            if persist_due && persist_candidates.is_empty() {
-                                last_cloud_persist = Some(std::time::Instant::now());
-                            }
-                            let (should_persist, changed) = if !persist_candidates.is_empty() {
-                                (true, persist_candidates)
-                            } else {
-                                (false, realtime_changed_machines(&machines_slice, &realtime_cloud_state, now_ms))
-                            };
-                            if !changed.is_empty() {
-                                match acquire(&c, &coordinator_token) {
-                                    Ok(Some(new_lease)) if new_lease.epoch == lease.epoch => {
-                                        let cloud_payload = json!({
-                                            "source": "mics-data",
-                                            "persist": should_persist,
-                                            "sampled_at": now_rfc3339,
-                                            "machines": changed.iter().map(|(_, _, m)| m.clone()).collect::<Vec<_>>()
-                                        });
-                                        match upload(&c, &sync_token, &new_lease, cloud_payload) {
-                                            Ok(()) => {
-                                                for (no, base, _) in changed {
-                                                    realtime_cloud_state.insert(no, base.clone());
-                                                    if should_persist {
-                                                        previous_cloud_state.insert(no, base);
-                                                    }
-                                                }
-                                                if should_persist {
-                                                    last_cloud_persist = Some(std::time::Instant::now());
-                                                }
-                                                local.record_sync("SYNCED");
-                                                println!("MICS_SYNC_OK epoch={} persist={} synced_machines={}", new_lease.epoch, should_persist, previous_cloud_state.len());
-                                            },
-                                            Err(e) => {local.record_sync("RETRY_PENDING");eprintln!("{e}");},
-                                        }
-                                    }
-                                    _ => {firebird_conn=None;local.record_sync("LEASE_LOST");eprintln!("LEASE_LOST: discard snapshot");},
+                                match local.update(data.clone()){
+                                    Ok(())=>previous_hash=hash,
+                                    Err(e)=>eprintln!("LOCAL_SNAPSHOT_FAILED {e}"),
                                 }
+                            }
+                            let machines_slice=data["machines"].as_array().cloned().unwrap_or_default();
+                            if let Ok(Some(new_lease))=read_grant{
+                                submit_cloud_job(&cloud_jobs,CloudJob{lease:new_lease,machines:machines_slice,sampled_at:now_rfc3339,now_ms});
                             }
                         }
                     }
@@ -731,7 +745,7 @@ fn run(c: Config) -> Result<(), String> {
                             let started=std::time::Instant::now();
                             let result=schedule::collect(&c,&db_password);
                             traffic::firebird("schedule",started.elapsed(),result.is_ok());
-                            polling.observe_load(started.elapsed(),result.is_ok());
+                            // Slow schedule reads do not represent the fast production query.
                             match result{
                                 Ok(cache) if grant.valid(&c.agent_id)=>{
                                     schedule_polled_at=Some(std::time::Instant::now());
@@ -761,7 +775,7 @@ fn run(c: Config) -> Result<(), String> {
                     traffic::firebird("materials",started.elapsed(),result.is_ok());
                     // The daily full material query is not representative of fast production reads.
                     // Failures or very slow reads still trigger load protection.
-                    if result.is_err()||started.elapsed()>=Duration::from_secs(1){polling.observe_load(started.elapsed(),result.is_ok());}
+                    // Material refresh has its own retry cadence; do not throttle production.
                     match result{
                         Ok(n)=>{
                             materials_sync_failed=false;
@@ -783,22 +797,22 @@ fn run(c: Config) -> Result<(), String> {
                 local.set_mode("STANDBY");
                 local.set_poll_interval(STANDBY_MIRROR_SECONDS);
                 firebird_conn=None;
-                last_cloud_persist=None;
                 previous_hash.clear();
-                previous_cloud_state.clear();
-                realtime_cloud_state.clear();
+                clear_cloud_job(&cloud_jobs);
                 schedule_polled_at=None;last_data_poll=None;
                 if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(STANDBY_MIRROR_SECONDS)).unwrap_or(true){
                     last_mirror=Some(std::time::Instant::now());
-                    if let Err(e)=mirror::refresh(&c,&sync_token,&local){
-                        eprintln!("STANDBY_LOCAL_MIRROR_FAILED {e}");
+                    let full=polling::due(last_mirror_schedule,STANDBY_SCHEDULE_SECONDS);
+                    match mirror::refresh(&c,&sync_token,&local,!full){
+                        Ok(())=>{if full{last_mirror_schedule=Some(std::time::Instant::now());}},
+                        Err(e)=>eprintln!("STANDBY_LOCAL_MIRROR_FAILED {e}"),
                     }
                 }
                 next_data_wait=remaining_poll_seconds(last_mirror,STANDBY_MIRROR_SECONDS);
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); firebird_conn=None; last_cloud_persist=None; previous_hash.clear(); previous_cloud_state.clear(); realtime_cloud_state.clear(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { local.set_mode("OFFLINE"); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));
@@ -1021,7 +1035,8 @@ mod polling_interval_tests {
     #[test]
     fn active_and_standby_refresh_targets() {
         assert_eq!(ACTIVE_SCHEDULE_SECONDS,20);
-        assert_eq!(STANDBY_MIRROR_SECONDS,100);
+        assert_eq!(STANDBY_MIRROR_SECONDS,10);
+        assert_eq!(STANDBY_SCHEDULE_SECONDS,100);
         assert_eq!(remaining_poll_seconds(None,20),1);
         assert_eq!(remaining_poll_seconds(Some(Instant::now()-Duration::from_secs(10)),20),10);
         assert_eq!(remaining_poll_seconds(Some(Instant::now()-Duration::from_secs(80)),100),20);

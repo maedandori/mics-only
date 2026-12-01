@@ -1,10 +1,10 @@
 //! Read-only Cloudflare mirror; never connects Firebird while standby.
 use serde_json::{json,Value};
 use std::fs;
-pub fn refresh(c:&super::Config,token:&str,local:&super::local_web::LocalState)->Result<(),String>{
+pub fn refresh(c:&super::Config,token:&str,local:&super::local_web::LocalState,machines_only:bool)->Result<(),String>{
     if token.is_empty(){return Err("Mirror credentials unavailable".into())}
-    let url=format!("{}/cache",c.coordinator_url.trim_end_matches('/'));
-    let body:Value=match super::cloud_socket::call("cache",&json!({}),None){
+    let url=format!("{}/cache{}",c.coordinator_url.trim_end_matches('/'),if machines_only{"?machines=1"}else{""});
+    let body:Value=match super::cloud_socket::call("cache",&json!({"machines_only":machines_only}),None){
         Some(result)=>result?,
         None=>{
             let response=super::traffic::http("cache",true,||super::client().get(&url)
@@ -19,6 +19,7 @@ pub fn refresh(c:&super::Config,token:&str,local:&super::local_web::LocalState)-
     let last_sample=machines.iter().filter_map(|m|m["sampled_at"].as_str())
         .max().map(str::to_owned);
     local.update(json!({"source":"mics-primary-cache","sampled_at":last_sample,"machines":machines}))?;
+    if machines_only{return Ok(())}
     let batches=body["schedule"].as_array().ok_or("Mirror schedule missing")?;
     let mut rows=Vec::new();
     let mut from=String::new();
