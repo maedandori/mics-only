@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const root=new URL('../../',import.meta.url);
-const windows=readFileSync(new URL('.github/workflows/build.yml',root),'utf8');
-const web=readFileSync(new URL('.github/workflows/web-release.yml',root),'utf8');
+const windows=readFileSync(new URL('.github/workflows/build.yml',root),'utf8').replace(/\r\n/g,'\n');
+const web=readFileSync(new URL('.github/workflows/web-release.yml',root),'utf8').replace(/\r\n/g,'\n');
 // Extract the deliberately simple quoted path lists from the actual workflow.
 function paths(source,event){
  const match=source.match(new RegExp('^  '+event+':\\n([\\s\\S]*?)(?=^  [a-z_]+:|^concurrency:|^jobs:|$(?![\\s\\S]))','m'));

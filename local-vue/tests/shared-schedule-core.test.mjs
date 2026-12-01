@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const root='www/vue-v'+JSON.parse(readFileSync('local-vue/package.json','utf8')).version+'/js/';
-const common=await import(pathToFileURL(process.cwd()+'/'+root+'common.js').href);
-const dry=await import(pathToFileURL(process.cwd()+'/'+root+'excel-daily-drying.js').href);
+const common=await import(pathToFileURL(resolve(root,'common.js')).href);
+const dry=await import(pathToFileURL(resolve(root,'excel-daily-drying.js')).href);
 test('offline web uses the exact packaged shared core without network access',()=>{
  for(const name of ['schedule-core.js','mics-color-match.js','excel-daily-drying.js','mics-time-reference.js','schedule-view.js']){
   assert.equal(readFileSync(root+name,'utf8'),readFileSync('local-vue/shared-schedule-core/'+name,'utf8'));
@@ -17,7 +18,7 @@ test('offline web uses the exact packaged shared core without network access',()
 });
 
 test('offline ETA uses the exact shared calculation and projection without network',async()=>{
- const {forecastMicsEnd,projectMicsSchedule}=await import(pathToFileURL(process.cwd()+'/'+root+'mics-time-reference.js').href);
+ const {forecastMicsEnd,projectMicsSchedule}=await import(pathToFileURL(resolve(root,'mics-time-reference.js')).href);
  const now=Date.parse('2026-12-01T08:50:00+09:00');
  const m={order_no:'A',mold_no:'M1',status_code:'200',qty_remaining:100,pick_qty:2,cycle_seconds:60,sampled_at:new Date(now).toISOString()};
  const rows=[{order_no:'A',mold_no:'M1',start_at:'2026-12-01 08:00:00',color:'white'},{order_no:'B',mold_no:'M2',start_at:'2026-12-01 09:00:00',color:'black'},{order_no:'C',mold_no:'M2',start_at:'2026-12-01 09:10:00',color:'white'}];
@@ -36,7 +37,7 @@ test('offline shared modules match pinned upstream Git blobs',()=>{
  assert.match(lock.source_commit,/^[0-9a-f]{40}$/);
  assert.deepEqual(Object.keys(lock.files).sort(),['excel-daily-drying.js','mics-color-match.js','mics-time-reference.js','schedule-core.js','schedule-view.js']);
  for(const [name,sha] of Object.entries(lock.files)){
-  const bytes=readFileSync(base+name);
+  const bytes=Buffer.from(readFileSync(base+name,'utf8').replace(/\r\n/g,'\n'),'utf8');
   const actual=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
   assert.equal(actual,sha,'Shared core differs from pinned upstream: '+name);
  }

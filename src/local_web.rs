@@ -313,50 +313,6 @@ fn save_template_json(dest:&Path,bytes:&[u8],name:&str)->Result<(),String>{
     }
     Ok(())
 }
-fn receive_template_json(stream:&mut TcpStream,first_bytes:&[u8],state:&LocalState,route:&str) {
-    let Some((file,name))=template_settings_file(state,route) else {return};
-    let Some(split)=first_bytes.windows(4).position(|w|w==b"\r\n\r\n") else {
-        reply(stream,"400 Bad Request","text/plain",b"Malformed headers","no-store");return
-    };
-    let header=String::from_utf8_lossy(&first_bytes[..split]);
-    // Same-origin requests only; Host must already be validated by serve().
-    if let Some(origin)=header.lines().find_map(|l|l.split_once(':').and_then(|(k,v)|
-        k.eq_ignore_ascii_case("Origin").then_some(v.trim().to_ascii_lowercase()))) {
-        if !["http://127.0.0.1:8787","http://localhost:8787"].contains(&origin.as_str()){
-            reply(stream,"403 Forbidden","text/plain",b"Origin rejected","no-store");return
-        }
-    }
-    let length=header.lines().find_map(|l|l.split_once(':').and_then(|(k,v)|
-        k.eq_ignore_ascii_case("Content-Length").then(||v.trim().parse::<usize>().ok()).flatten()));
-    let Some(length)=length else {
-        reply(stream,"411 Length Required","text/plain",b"Content-Length required","no-store");return
-    };
-    if length>128*1024{
-        reply(stream,"413 Payload Too Large","text/plain",b"JSON too large","no-store");return
-    }
-    let mut body=first_bytes[split+4..].to_vec();
-    let mut chunk=[0u8;8192];
-    while body.len()<length {
-        match stream.read(&mut chunk){
-            Ok(0)|Err(_)=>break,
-            Ok(n)=>body.extend_from_slice(&chunk[..n])
-        }
-    }
-    if body.len()<length {
-        reply(stream,"400 Bad Request","text/plain",b"Incomplete request body","no-store");return
-    }
-    // One-way D1 -> local: local browser must never save or upload alias edits.
-    if name=="change-aliases.json"||name=="status-colors.json"{
-        reply(stream,"405 Method Not Allowed","application/json; charset=utf-8",
-            br#"{"ok":false,"error":"Read-only aliases. Edit in Machine-Control Admin and pull D1 -> local."}"#,"no-store");
-        return
-    }
-    match save_template_json(&file,&body[..length],name){
-        Ok(())=>reply(stream,"200 OK","application/json; charset=utf-8",br#"{"ok":true,"saved_local":true}"#,"no-store"),
-        Err(e)=>reply(stream,"400 Bad Request","text/plain",e.as_bytes(),"no-store")
-    }
-}
-
 // One loopback HTTP streaming connection per browser tab, NOT a D1/WebSocket read.
 // Local file metadata is checked by a single agent-side watcher. No JSON polling
 // requests are made by the browser while this stream remains connected.
