@@ -4,4 +4,4 @@ Machine-control is the canonical source. `upstream-lock.json` pins the five shar
 
 The local web remains fully offline at runtime, retains its existing 120-second live sample freshness guard, and has no remote dependency. The Rust agent's weekly JSON generator is not migrated by this change.
 
-Current pinned upstream commit: `8712e4524bcc571e4ed22ca40fc59fa263e8e3b3` (PR #62 candidate). Release only after both repositories pass CI and upstream is accepted.
+Current pinned upstream commit: `ba83e3f163503a11c17e2fe2e900e5d93e696a46` (PR #63 candidate). Release only after both repositories pass CI and upstream is accepted.
