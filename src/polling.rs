@@ -15,9 +15,9 @@ impl AdaptivePolling{
  fn target(&self,elapsed:Duration,ok:bool)->u64{
   if !ok{return 60}
   match elapsed.as_millis(){
-   0..=299=>self.fast,
-   300..=499=>10.max(self.fast),
-   500..=999=>20.max(self.fast),
+   0..=999=>self.fast,
+   1000..=1999=>10.max(self.fast),
+   2000..=3999=>20.max(self.fast),
    _=>self.slow,
   }
  }
@@ -46,9 +46,10 @@ mod tests{
  #[test] fn load_increases_immediately_and_recovers_gradually(){
   let mut p=AdaptivePolling::new(5,30);
   assert_eq!(p.production_seconds(),5);assert_eq!(p.schedule_seconds(20),20);
-  assert!(p.observe(Duration::from_millis(350),true));assert_eq!(p.production_seconds(),10);
-  assert!(p.observe(Duration::from_millis(800),true));assert_eq!(p.production_seconds(),20);
-  assert!(p.observe(Duration::from_millis(1200),true));assert_eq!(p.production_seconds(),30);
+   assert!(!p.observe(Duration::from_millis(800),true));assert_eq!(p.production_seconds(),5);
+  assert!(p.observe(Duration::from_millis(1350),true));assert_eq!(p.production_seconds(),10);
+  assert!(p.observe(Duration::from_millis(2800),true));assert_eq!(p.production_seconds(),20);
+  assert!(p.observe(Duration::from_millis(4200),true));assert_eq!(p.production_seconds(),30);
   assert!(p.observe(Duration::from_millis(50),false));assert_eq!(p.production_seconds(),60);
   assert_eq!(p.schedule_seconds(20),60);
   for expected in [30,20,10,5]{
@@ -60,7 +61,7 @@ mod tests{
   let mut p=AdaptivePolling::new(5,30);
   let at=Instant::now()-Duration::from_secs(6);
   assert!(due(Some(at),p.production_seconds()));assert!(!due(Some(at),p.schedule_seconds(20)));
-  p.observe_load(Duration::from_secs(2),true);
+  p.observe_load(Duration::from_secs(4),true);
   for _ in 0..20{p.observe_load(Duration::from_millis(20),true);}
   assert_eq!(p.production_seconds(),30);
  }
