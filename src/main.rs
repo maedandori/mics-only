@@ -20,6 +20,7 @@ use std::{collections::BTreeMap, env, fs, net::{TcpStream,ToSocketAddrs}, thread
 // Local schedule refresh is independent of cloud writes and lease heartbeats.
 const ACTIVE_SCHEDULE_SECONDS: u64 = 20;
 const FAST_PRODUCTION_SECONDS: u64 = 5;
+const CLOUD_PERSIST_SECONDS: u64 = 60;
 const STANDBY_MIRROR_SECONDS: u64 = 100;
 const PRESENCE_SECONDS: u64 = 60;
 
@@ -195,11 +196,29 @@ fn lease_wait_seconds()->u64{
         state.2.map(|at|at.saturating_duration_since(std::time::Instant::now()).as_secs().max(1)).unwrap_or(20)
     })
 }
-fn read(c: &Config, password: &str) -> Result<Value, String> {
+fn connect_firebird(c: &Config, password: &str) -> Result<rsfbclient::SimpleConnection, String> {
     let mut b = rsfbclient::builder_pure_rust();
     b.host(&c.host).port(c.port).db_name(&c.database).user(&c.user).pass(password);
     b.with_transaction(|tr| tr.read_only().no_wait());
-    let mut db = b.connect().map_err(|e| e.to_string())?;
+    b.connect().map(Into::into).map_err(|e| e.to_string())
+}
+fn read_with_conn(c: &Config, password: &str, conn: &mut Option<rsfbclient::SimpleConnection>) -> Result<Value, String> {
+    if conn.is_none() {
+        *conn = Some(connect_firebird(c, password)?);
+    }
+    let db = conn.as_mut().ok_or("Firebird connection unavailable")?;
+    match read_from_db(db) {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            *conn = None;
+            let mut fresh = connect_firebird(c, password)?;
+            let v = read_from_db(&mut fresh)?;
+            *conn = Some(fresh);
+            Ok(v)
+        }
+    }
+}
+fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> {
     // Cache schema column presence once per process so 20s polls do not repeat 3 system-catalog queries.
     static SCHEMA_FLAGS: std::sync::OnceLock<(bool, bool, bool)> = std::sync::OnceLock::new();
     let (has_mend, has_pick, has_today) = match SCHEMA_FLAGS.get().copied() {
@@ -390,6 +409,26 @@ fn critical_machine_fingerprint(m: &Value) -> String {
         has_cycle,
     ])).unwrap_or_default()
 }
+fn realtime_changed_machines(machines: &[Value], previous: &BTreeMap<i32, CloudMachineBaseline>, now_ms: i64) -> Vec<(i32, CloudMachineBaseline, Value)> {
+    let mut out = Vec::new();
+    for m in machines {
+        let Some(no) = m["machine_no"].as_i64().map(|n| n as i32) else { continue };
+        let changed = match previous.get(&no) {
+            Some(base) => {
+                critical_machine_fingerprint(m) != base.fingerprint
+                    || m["qty_ok"].as_i64().unwrap_or(0).max(0) != base.qty_ok
+                    || m["qty_ng"].as_i64().unwrap_or(0).max(0) != base.qty_ng
+                    || m["qty_remaining"].as_i64().unwrap_or(0).max(0) != base.qty_remaining
+                    || m["cycle_seconds"].as_f64().filter(|c| c.is_finite() && *c > 0.0) != base.cycle_seconds
+            }
+            None => true,
+        };
+        if changed {
+            out.push((no, CloudMachineBaseline::from_machine(m, now_ms), m.clone()));
+        }
+    }
+    out
+}
 fn changed_cloud_machines(machines: &[Value], previous: &BTreeMap<i32, CloudMachineBaseline>, now_ms: i64) -> Vec<(i32, CloudMachineBaseline, Value)> {
     let mut out = Vec::new();
     for m in machines {
@@ -508,6 +547,8 @@ fn run(c: Config) -> Result<(), String> {
     }
     local_web::start(local.clone())?;
     #[cfg(windows)] web_update::start();
+    let mut firebird_conn: Option<rsfbclient::SimpleConnection> = None;
+    let mut last_cloud_persist: Option<std::time::Instant> = None;
     // Fetch alias from D1 in the agent, not from the browser. Works in standby,
     // active and mirror-only modes and never blocks the web UI.
     local_web::start_alias_sync(local.clone());
@@ -602,11 +643,11 @@ fn run(c: Config) -> Result<(), String> {
                 let read_grant=acquire(&c,&coordinator_token);
                 if !matches!(read_grant,Ok(Some(ref grant)) if grant.epoch==lease.epoch){
                     local.set_mode("STANDBY");local.record_sync("LEASE_LOST");
-                    previous_hash.clear();previous_cloud_state.clear();last_data_poll=None;schedule_polled_at=None;
+                    firebird_conn=None;previous_hash.clear();previous_cloud_state.clear();last_data_poll=None;schedule_polled_at=None;
                     thread::sleep(Duration::from_secs(lease_wait_seconds()));continue
                 }
                 let read_started=std::time::Instant::now();
-                let result=read(&c,&db_password);
+                let result=read_with_conn(&c,&db_password,&mut firebird_conn);
                 let elapsed=read_started.elapsed();
                 last_data_poll=Some(std::time::Instant::now());
                 let read_ok=result.as_ref().is_ok_and(|data|data["machines"].as_array().is_some_and(|a|!a.is_empty()));
@@ -635,13 +676,24 @@ fn run(c: Config) -> Result<(), String> {
                                 previous_hash = hash;
                             }
                             let machines_slice = data["machines"].as_array().cloned().unwrap_or_default();
-                            let changed = changed_cloud_machines(&machines_slice, &previous_cloud_state, now_ms);
+                            let persist_due = previous_cloud_state.is_empty()
+                                || last_cloud_persist.is_none_or(|t| t.elapsed() >= Duration::from_secs(CLOUD_PERSIST_SECONDS));
+                            let critical_changed = machines_slice.iter().any(|m| {
+                                let Some(no) = m["machine_no"].as_i64().map(|n| n as i32) else { return false };
+                                previous_cloud_state.get(&no).is_none_or(|base| critical_machine_fingerprint(m) != base.fingerprint)
+                            });
+                            let should_persist = persist_due || critical_changed;
+                            let changed = if should_persist {
+                                changed_cloud_machines(&machines_slice, &previous_cloud_state, now_ms)
+                            } else {
+                                realtime_changed_machines(&machines_slice, &previous_cloud_state, now_ms)
+                            };
                             if !changed.is_empty() {
-                                // Only upload to Cloud/Turso when status/mold/order changes or real qty drifts from Web auto-increment.
                                 match acquire(&c, &coordinator_token) {
                                     Ok(Some(new_lease)) if new_lease.epoch == lease.epoch => {
                                         let cloud_payload = json!({
                                             "source": "mics-data",
+                                            "persist": should_persist,
                                             "sampled_at": now_rfc3339,
                                             "machines": changed.iter().map(|(_, _, m)| m.clone()).collect::<Vec<_>>()
                                         });
@@ -650,8 +702,11 @@ fn run(c: Config) -> Result<(), String> {
                                                 for (no, base, _) in changed {
                                                     previous_cloud_state.insert(no, base);
                                                 }
+                                                if should_persist {
+                                                    last_cloud_persist = Some(std::time::Instant::now());
+                                                }
                                                 local.record_sync("SYNCED");
-                                                println!("MICS_SYNC_OK epoch={} synced_machines={}", new_lease.epoch, previous_cloud_state.len());
+                                                println!("MICS_SYNC_OK epoch={} persist={} synced_machines={}", new_lease.epoch, should_persist, previous_cloud_state.len());
                                             },
                                             Err(e) => {local.record_sync("RETRY_PENDING");eprintln!("{e}");},
                                         }
@@ -723,6 +778,7 @@ fn run(c: Config) -> Result<(), String> {
             Ok(None) => {
                 local.set_mode("STANDBY");
                 local.set_poll_interval(STANDBY_MIRROR_SECONDS);
+                firebird_conn=None;
                 previous_hash.clear();
                 previous_cloud_state.clear();
                 schedule_polled_at=None;last_data_poll=None;
@@ -736,7 +792,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); previous_hash.clear(); previous_cloud_state.clear(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { local.set_mode("OFFLINE"); firebird_conn=None; previous_hash.clear(); previous_cloud_state.clear(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));
