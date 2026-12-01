@@ -38,7 +38,7 @@ export function patchDryingTemplate(root){
   "}",
   "export const isDryingMold=(row,cfg)=>Boolean(extractDryingMold(row,cfg));",
   "export const isDryingChange=(row,types,cfg)=>Boolean(Array.isArray(types) &&",
-  "  (types.includes('型替え')||types.includes('色替え')) && isDryingMold(row,cfg));",
+  "  (types.includes('型替え')||types.includes('色替え')) && (isDryingMold(row,cfg) || (typeof coreDryingMaterials==='function' && coreDryingMaterials(row).length>0)));",
   "",
   ].join('\n');
   return once(s,'export function extractMoldAlias(',fn+'export function extractMoldAlias(','matcher');
