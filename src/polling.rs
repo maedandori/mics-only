@@ -72,4 +72,12 @@ mod tests{
   for _ in 0..20{p.observe_load(Duration::from_millis(20),true);}
   assert_eq!(p.production_seconds(),30);
  }
+ #[test] fn set_fast_updates_idle_or_clamps_current(){
+  let mut p=AdaptivePolling::new(5,30);
+  p.set_fast(3);assert_eq!(p.production_seconds(),3);
+  p.set_fast(12);assert_eq!(p.production_seconds(),12);
+  p.observe_load(Duration::from_secs(4),true);
+  assert_eq!(p.production_seconds(),30);
+  p.set_fast(5);assert_eq!(p.production_seconds(),30);
+ }
 }
