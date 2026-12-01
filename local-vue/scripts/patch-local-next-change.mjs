@@ -16,18 +16,17 @@ export function patchNextChange(root){
   'function findNextChange(m,sched,cfg){',
   ' if(!sched?.rows?.length||!m.order_no)return null;',
   " const norm=x=>String(x??'').trim().normalize('NFKC').toLowerCase(),time=x=>parseDate(x)?.getTime();",
-  ' const rows=[...sched.rows].sort((a,b)=>{const x=time(a.start_at),y=time(b.start_at);return Number.isFinite(x)&&Number.isFinite(y)&&x!==y?x-y:Number(a.sequence||0)-Number(b.sequence||0)});',
+  ' const annotations=sharedAnnotateNext(sched.rows,cfg);',
+  ' const rows=annotations.map(item=>item.r);',
   ' const mold=norm(m.mold_no),prod=norm(m.product_name),order=norm(m.order_no);',
   ' let found=rows.map((r,i)=>({r,i})).filter(({r})=>norm(r.order_no)===order&&(!mold||norm(r.mold_no)===mold));',
   ' if(!found.length&&mold&&prod)found=rows.map((r,i)=>({r,i})).filter(({r})=>norm(r.mold_no)===mold&&norm(r.product_name)===prod);',
   ' if(!found.length)return null;',
   ' const before=found.filter(({r})=>Number.isFinite(time(r.start_at))&&time(r.start_at)<=Date.now());',
   ' const current=before.length?before[before.length-1]:found[0],cur=current.r;',
-  ' const annotations=annotateScheduleChanges(rows,cfg);',
   ' let between=0;',
-  ' for(let i=current.i+1;i<rows.length;i++){',
-  '  const r=rows[i],t=time(r.start_at),end=time(r.end_at);',
-  '  const item=annotations[i];',
+  ' for(let i=current.i+1;i<annotations.length;i++){',
+  '  const item=annotations[i],r=item.r,t=time(r.start_at),end=time(r.end_at);',
   '  const types=[...(item?.types||[])];',
   "  if(!types.length&&r.mold_no&&!/サンプル|テスト|TEST/i.test([r.product_name,r.mold_name,r.color].join(' ').normalize('NFKC'))&&norm(r.product_name)!==norm(cur.product_name||m.product_name))types.push('品番替え');",
   '  if(types.length)return {types,type:types.join("・"),row:r,nextColor:item?.curColor||extractColor(r,cfg),between};',
@@ -40,7 +39,6 @@ export function patchNextChange(root){
  s=s.slice(0,a)+classifier+s.slice(b);
  // Use a distinct local binding so an existing common.js import cannot collide.
  s="import {annotateScheduleChanges as sharedAnnotateNext} from './common.js';\n"+s;
- s=s.replace('const annotations=annotateScheduleChanges(rows,cfg);','const annotations=sharedAnnotateNext(rows,cfg);');
  s=once(s,'void refreshLocalSchedule().then(() => {','void refreshLocalSchedule(true).then(() => {','SSE force');
  const oldEta=[
   '  if (change && change.row && etaSec != null) {',
@@ -78,7 +76,7 @@ export function patchNextChange(root){
   '                  <div class="mics-next-line">',
   '                    <span class="mics-next-title">次の変更</span>',
   '                    <span class="mics-next-head-right">',
-  '                      <span v-for="(type,idx) in (metricsByMachine[m.machine_no].change.types || [])" :key="idx" class="mics-next-tag" :class="type === \'型替え\' ? \'mold\' : \'color\'">{{ type }}</span>',
+  '                      <span v-for="(type,idx) in changeEventTags(metricsByMachine[m.machine_no].change.row, metricsByMachine[m.machine_no].change.types, state.aliasCfg)" :key="idx" class="mics-next-tag" :class="type === \'型替え\' ? \'mold\' : (type === \'乾燥\' ? \'drying\' : (type === \'品番替え\' ? \'product\' : ((type === \'刻印替え\' || type === \'刻印確認\') ? \'stamp\' : \'color\')))">{{ type }}</span>',
   '                      <b class="mics-next-time">· {{ fmtDT(metricsByMachine[m.machine_no].changeAt || metricsByMachine[m.machine_no].change.row.start_at,true,false) }}</b>',
    '                      <span class="mics-next-remain" :data-mics-target="metricsByMachine[m.machine_no].changeAt ? metricsByMachine[m.machine_no].changeAt.toISOString() : metricsByMachine[m.machine_no].change.row.start_at"></span>',
   '                    </span>',

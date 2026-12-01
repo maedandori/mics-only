@@ -736,7 +736,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); previous_hash.clear(); previous_cloud_state.clear(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; eprintln!("{e}"); }
+            Err(e) => { local.set_mode("OFFLINE"); previous_hash.clear(); previous_cloud_state.clear(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));

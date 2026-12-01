@@ -17,6 +17,13 @@ const STABLE_CONNECTION:Duration=Duration::from_secs(60);
 struct Request { op:String,body:Value,lease:Option<super::Lease>,reply:mpsc::Sender<Option<Result<Value,String>>> }
 static CHANNEL:OnceLock<mpsc::Sender<Request>>=OnceLock::new();
 fn next_backoff(seconds:u64)->u64{seconds.saturating_mul(2).min(MAX_BACKOFF)}
+fn set_ws_read_timeout(ws:&mut Socket,timeout:Duration){
+ match ws.get_mut(){
+  MaybeTlsStream::Plain(tcp)=>{let _=tcp.set_read_timeout(Some(timeout));}
+  MaybeTlsStream::Rustls(tls)=>{let _=tls.get_ref().set_read_timeout(Some(timeout));}
+  _=>{}
+ }
+}
 // Only a known transport failure permits immediate replay of the idempotent presence.
 // Never use this for lease, sync or schedule: the server may have committed the write.
 pub fn presence_fallback_allowed(error:&str)->bool{!error.starts_with("MICS_SOCKET_HTTP_")}
@@ -38,10 +45,11 @@ impl Channel{
   let port=url.port_or_known_default().unwrap_or(443);
   let addresses=(host,port).to_socket_addrs().map_err(|_|"Socket DNS failed")?;
   let mut tcp=None;
-  for addr in addresses.take(2){
+  for addr in addresses.take(4){
    if let Ok(stream)=TcpStream::connect_timeout(&addr,Duration::from_secs(3)){tcp=Some(stream);break}
   }
   let tcp=tcp.ok_or("Socket connection failed")?;
+  let _=tcp.set_nodelay(true);
   tcp.set_read_timeout(Some(Duration::from_secs(15))).map_err(|_|"Socket read timeout configuration failed")?;
   tcp.set_write_timeout(Some(Duration::from_secs(15))).map_err(|_|"Socket write timeout configuration failed")?;
   let mut request=self.endpoint.as_str().into_client_request().map_err(|_|"Socket request invalid")?;
@@ -81,6 +89,8 @@ impl Channel{
    ws.send(Message::Text("ping".into())).map_err(|_|())?;
    let deadline=Instant::now()+Duration::from_secs(15);
    while Instant::now()<deadline{
+    let remain=deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
+    set_ws_read_timeout(ws,remain);
     match ws.read().map_err(|_|())?{
      Message::Text(text) if text=="pong"=>return Ok(()),
      Message::Ping(_)=>ws.flush().map_err(|_|())?,
@@ -122,6 +132,8 @@ impl Channel{
    traffic::record(op,"ws_sent",1);
    let deadline=Instant::now()+Duration::from_secs(20);
    while Instant::now()<deadline{
+    let remain=deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(15)).max(Duration::from_millis(100));
+    set_ws_read_timeout(ws,remain);
     match ws.read().map_err(|_|"Socket response failed")?{
      Message::Text(text)=>{
       traffic::record(op,"ws_received",1);
