@@ -723,7 +723,9 @@ fn run(c: Config) -> Result<(), String> {
     let mut last_mirror:Option<std::time::Instant>=None;
         let mut last_mirror_schedule:Option<std::time::Instant>=None;
     let mut schedule_polled_at:Option<std::time::Instant>=None;
-    let mut materials_polled_at:Option<std::time::Instant>=None;
+    let mut materials_polled_at:Option<std::time::Instant>=materials::last_synced_age_secs()
+        .filter(|&age|age<86400)
+        .and_then(|age|std::time::Instant::now().checked_sub(Duration::from_secs(age)));
     let mut materials_sync_failed=false;
     let presence_inbox=start_presence(&c,&coordinator_token,&local);
     let mut last_data_poll:Option<std::time::Instant>=None;

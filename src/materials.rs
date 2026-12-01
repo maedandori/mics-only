@@ -1,6 +1,6 @@
 use crate::Config;
 use rsfbclient::prelude::*;
-use std::{collections::{BTreeMap,BTreeSet},env,fs,path::PathBuf};
+use std::{collections::{BTreeMap,BTreeSet},env,fs,path::PathBuf,sync::{Arc,Mutex,OnceLock},time::SystemTime};
 use chrono::Utc;
 use serde_json::{json,Value};
 
@@ -131,10 +131,26 @@ fn profile_from_csv_fields(f:&[String])->Option<MaterialProfile>{
  }else{None};
  Some(MaterialProfile{details,part_weight_raw})
 }
-pub fn schedule_material_profiles()->BTreeMap<String,MaterialProfile>{
- let content=match output_path().ok().and_then(|path|fs::read_to_string(path).ok()){
-  Some(content)=>content,
-  None=>return BTreeMap::new()
+pub fn last_synced_age_secs()->Option<u64>{
+ let path=output_path().ok()?;
+ let modified=fs::metadata(path).ok()?.modified().ok()?;
+ modified.elapsed().ok().map(|d|d.as_secs())
+}
+pub fn schedule_material_profiles()->Arc<BTreeMap<String,MaterialProfile>>{
+ static CACHE:OnceLock<Mutex<Option<(PathBuf,Option<SystemTime>,Arc<BTreeMap<String,MaterialProfile>>)>>>=OnceLock::new();
+ let Ok(path)=output_path() else{return Arc::new(BTreeMap::new())};
+ let mtime=fs::metadata(&path).ok().and_then(|m|m.modified().ok());
+ let lock=CACHE.get_or_init(||Mutex::new(None));
+ if let Ok(guard)=lock.lock(){
+  if let Some((cached_path,cached_mtime,cached_map))=&*guard{
+   if cached_path==&path && cached_mtime==&mtime{
+    return Arc::clone(cached_map);
+   }
+  }
+ }
+ let content=match fs::read_to_string(&path){
+  Ok(content)=>content,
+  Err(_)=>return Arc::new(BTreeMap::new())
  };
  let mut map=BTreeMap::<String,MaterialProfile>::new();
  let mut ambiguous=BTreeSet::<String>::new();
@@ -147,7 +163,11 @@ pub fn schedule_material_profiles()->BTreeMap<String,MaterialProfile>{
   }else{map.insert(code,profile);}
  }
  for code in ambiguous{map.remove(&code);}
- map
+ let arc=Arc::new(map);
+ if let Ok(mut guard)=lock.lock(){
+  *guard=Some((path,mtime,Arc::clone(&arc)));
+ }
+ arc
 }
 #[cfg(test)]
 mod tests{
