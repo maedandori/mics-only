@@ -27,7 +27,7 @@ fn remaining_poll_seconds(last: Option<std::time::Instant>, interval: u64) -> u6
     last.map(|at| interval.saturating_sub(at.elapsed().as_secs()).max(1)).unwrap_or(1)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Config {
     enabled: bool, agent_id: String, host: String, port: u16,
     database: String, user: String, coordinator_url: String, interval: u64, display_name: String,
@@ -124,8 +124,14 @@ fn presence(c:&Config,coordinator_token:&str,alias_ack:Option<i64>)->Result<Valu
     payload["previous_core_version"]=status["previous_core_version"].clone();
  }
  if let Some(result)=cloud_socket::call("presence",&payload,None){
-   if result.is_ok(){record_core_presence();}
-   return result
+   match result{
+     Ok(response)=>{record_core_presence();return Ok(response)},
+     Err(error) if cloud_socket::presence_fallback_allowed(&error)=>{
+       traffic::record("presence","ws_fallback_http",1);
+       eprintln!("MICS_PRESENCE_SOCKET_FALLBACK");
+     },
+     Err(error)=>return Err(error),
+   }
  }
  let result=traffic::http("presence",true,||client().post(&format!("{}/presence",c.coordinator_url.trim_end_matches('/')))
   .set("Authorization",&format!("Bearer {coordinator_token}"))
@@ -457,6 +463,32 @@ fn remote_update_request(response:&Value,local:&local_web::LocalState){
     if mode!="MIRROR_ONLY"&&mode!="STANDBY"{return}
     if let Some(path)=core_data_path("core-update.request"){let _=fs::write(path,"admin");}
 }
+// Keep heartbeat independent of blocking Firebird reads. Commands are applied
+// in the existing main loop, preserving its lease/update safety decisions.
+type PresenceInbox=std::sync::Arc<std::sync::Mutex<Option<Value>>>;
+fn presence_delay(success:bool)->u64{if success{PRESENCE_SECONDS}else{5}}
+fn start_presence(c:&Config,token:&str,local:&local_web::LocalState)->PresenceInbox{
+ let inbox:PresenceInbox=Default::default();
+ if token.is_empty()||c.coordinator_url.is_empty(){return inbox}
+ let (c,token,local,out)=(c.clone(),token.to_owned(),local.clone(),inbox.clone());
+ thread::spawn(move||loop{
+  let ack=local.alias_sync_ack.lock().ok().and_then(|ack|*ack);
+  let success=match presence(&c,&token,ack){
+   Ok(response)=>{if let Ok(mut slot)=out.lock(){*slot=Some(response);}true},
+   Err(_)=>{traffic::record("presence","heartbeat_failed",1);eprintln!("MICS_PRESENCE_FAILED retry_seconds=5");false},
+  };
+  thread::sleep(Duration::from_secs(presence_delay(success)));
+ });
+ inbox
+}
+fn drain_presence(inbox:&PresenceInbox,local:&local_web::LocalState){
+ let response=inbox.lock().ok().and_then(|mut slot|slot.take());
+ if let Some(response)=response{
+  remote_alias_sync_request(&response,local);
+  #[cfg(windows)]
+  remote_update_request(&response,local);
+ }
+}
 fn run(c: Config) -> Result<(), String> {
     // Always serve the local dashboard, even when standby is disabled or lease denied.
     let local=local_web::LocalState::new(local_web::default_snapshot_path());
@@ -499,17 +531,10 @@ fn run(c: Config) -> Result<(), String> {
             .is_some_and(|u|u.scheme()=="https"&&u.host_str().is_some()
                 &&u.username()==""&&u.password().is_none());
         let mut last_mirror:Option<std::time::Instant>=None;
-        let mut last_presence:Option<std::time::Instant>=None;
+        let presence_inbox=if valid_url{start_presence(&c,&presence_secret,&local)}else{Default::default()};
         local.set_poll_interval(STANDBY_MIRROR_SECONDS);
         loop {
-            if valid_url&&!presence_secret.is_empty()&&last_presence.map(|t|t.elapsed()>=Duration::from_secs(PRESENCE_SECONDS)).unwrap_or(true){
-                last_presence=Some(std::time::Instant::now());
-                if let Ok(response)=presence(&c,&presence_secret,local.alias_sync_ack.lock().ok().and_then(|ack|*ack)){
-                    remote_alias_sync_request(&response,&local);
-                    #[cfg(windows)]
-                    remote_update_request(&response,&local);
-                }
-            }
+            drain_presence(&presence_inbox,&local);
             if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(STANDBY_MIRROR_SECONDS)).unwrap_or(true){
                 last_mirror=Some(std::time::Instant::now());
                 local.schedule_next_poll(None);
@@ -521,8 +546,8 @@ fn run(c: Config) -> Result<(), String> {
             }
             let mirror_wait=remaining_poll_seconds(last_mirror,STANDBY_MIRROR_SECONDS);
             local.schedule_next_poll(if valid_url&&!mirror_secret.is_empty(){Some(mirror_wait)}else{None});
-            let presence_wait=if valid_url&&!presence_secret.is_empty(){remaining_poll_seconds(last_presence,PRESENCE_SECONDS)}else{STANDBY_MIRROR_SECONDS};
-            thread::sleep(Duration::from_secs(mirror_wait.min(presence_wait)))
+            // Wake locally for control commands; do not increase mirror/network requests.
+            thread::sleep(Duration::from_secs(mirror_wait.min(5)))
         }
     }
     // Read secrets once; never print secrets or raw employee/snapshot data.
@@ -546,18 +571,11 @@ fn run(c: Config) -> Result<(), String> {
     let mut schedule_polled_at:Option<std::time::Instant>=None;
     let mut materials_polled_at:Option<std::time::Instant>=None;
     let mut materials_sync_failed=false;
-    let mut last_presence:Option<std::time::Instant>=None;
+    let presence_inbox=start_presence(&c,&coordinator_token,&local);
     let mut last_data_poll:Option<std::time::Instant>=None;
     loop {
         local.schedule_next_poll(None); // Current agent cycle is in progress.
-        if last_presence.map(|t|t.elapsed()>=Duration::from_secs(60)).unwrap_or(true){
-            if let Ok(response)=presence(&c,&coordinator_token,local.alias_sync_ack.lock().ok().and_then(|ack|*ack)){
-                remote_alias_sync_request(&response,&local);
-                #[cfg(windows)]
-                remote_update_request(&response,&local);
-            }
-            last_presence=Some(std::time::Instant::now());
-        }
+        drain_presence(&presence_inbox,&local);
         let mut next_wait=polling.production_seconds();
         let mut next_data_wait=polling.production_seconds();
         match acquire(&c, &coordinator_token) {
@@ -947,4 +965,10 @@ mod polling_interval_tests {
         assert_eq!(remaining_poll_seconds(Some(Instant::now()-Duration::from_secs(80)),100),20);
         assert_eq!(remaining_poll_seconds(Some(Instant::now()-Duration::from_secs(101)),100),1);
     }
+}
+
+#[cfg(test)]
+mod presence_retry_tests{
+ use super::*;
+ #[test] fn healthy_heartbeat_keeps_existing_rate_and_failure_retries_quickly(){assert_eq!(presence_delay(true),60);assert_eq!(presence_delay(false),5);}
 }
