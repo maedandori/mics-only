@@ -11,6 +11,13 @@ impl AdaptivePolling{
   Self{fast,slow:configured.clamp(30,60),current:fast,healthy:0}
  }
  pub(crate) fn production_seconds(&self)->u64{self.current}
+ pub(crate) fn set_fast(&mut self,fast:u64){
+  let next=fast.clamp(3,60);
+  if next==self.fast{return}
+  let was_fast=self.current==self.fast;
+  self.fast=next;
+  if was_fast||self.current<self.fast{self.current=self.fast;}
+ }
  pub(crate) fn schedule_seconds(&self,normal:u64)->u64{normal.max(self.current)}
  fn target(&self,elapsed:Duration,ok:bool)->u64{
   if !ok{return 60}

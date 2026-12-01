@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, net::{TcpStream,ToSocketAddrs}, thread, time::Duration};
 
 // Local schedule refresh is independent of cloud writes and lease heartbeats.
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
 const ACTIVE_SCHEDULE_SECONDS: u64 = 20;
 const FAST_PRODUCTION_SECONDS: u64 = 5;
 const CLOUD_PERSIST_SECONDS: u64 = 60;
@@ -25,6 +26,37 @@ const STANDBY_MIRROR_SECONDS: u64 = 10;
 const STANDBY_SCHEDULE_SECONDS: u64 = 100;
 const LIVE_HEARTBEAT_SECONDS: u64 = 30;
 const PRESENCE_SECONDS: u64 = 60;
+
+static CFG_PRODUCTION_SECONDS: AtomicU64 = AtomicU64::new(FAST_PRODUCTION_SECONDS);
+static CFG_PERSIST_SECONDS: AtomicU64 = AtomicU64::new(CLOUD_PERSIST_SECONDS);
+static CFG_SCHEDULE_SECONDS: AtomicU64 = AtomicU64::new(ACTIVE_SCHEDULE_SECONDS);
+static CFG_STANDBY_MIRROR_SECONDS: AtomicU64 = AtomicU64::new(STANDBY_MIRROR_SECONDS);
+static CFG_LIVE_HEARTBEAT_SECONDS: AtomicU64 = AtomicU64::new(LIVE_HEARTBEAT_SECONDS);
+static TEL_POLL_SECONDS: AtomicU64 = AtomicU64::new(FAST_PRODUCTION_SECONDS);
+static TEL_FB_ELAPSED_MS: AtomicI64 = AtomicI64::new(-1);
+static TEL_FB_OK: AtomicU8 = AtomicU8::new(0);
+static TEL_CLOUD_MS: AtomicI64 = AtomicI64::new(-1);
+static TEL_MODE: AtomicU8 = AtomicU8::new(0); // 0=unknown,1=ACTIVE,2=STANDBY,3=MIRROR_ONLY,4=OFFLINE
+static TEL_LAST_SYNC_AT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn apply_remote_sync_config(response: &Value) {
+    let Some(cfg) = response.get("sync_config").and_then(Value::as_object) else { return };
+    if let Some(v) = cfg.get("production_seconds").and_then(Value::as_u64) {
+        CFG_PRODUCTION_SECONDS.store(v.clamp(3, 60), Ordering::Relaxed);
+    }
+    if let Some(v) = cfg.get("persist_seconds").and_then(Value::as_u64) {
+        CFG_PERSIST_SECONDS.store(v.clamp(15, 600), Ordering::Relaxed);
+    }
+    if let Some(v) = cfg.get("schedule_seconds").and_then(Value::as_u64) {
+        CFG_SCHEDULE_SECONDS.store(v.clamp(10, 300), Ordering::Relaxed);
+    }
+    if let Some(v) = cfg.get("standby_mirror_seconds").and_then(Value::as_u64) {
+        CFG_STANDBY_MIRROR_SECONDS.store(v.clamp(5, 120), Ordering::Relaxed);
+    }
+    if let Some(v) = cfg.get("live_heartbeat_seconds").and_then(Value::as_u64) {
+        CFG_LIVE_HEARTBEAT_SECONDS.store(v.clamp(10, 300), Ordering::Relaxed);
+    }
+}
 
 fn remaining_poll_seconds(last: Option<std::time::Instant>, interval: u64) -> u64 {
     last.map(|at| interval.saturating_sub(at.elapsed().as_secs()).max(1)).unwrap_or(1)
@@ -115,6 +147,18 @@ fn presence(c:&Config,coordinator_token:&str,alias_ack:Option<i64>)->Result<Valu
  if url.scheme()!="https"||url.host_str().is_none(){return Err("Invalid coordinator URL".into())}
  let mut payload=json!({"agent_id":c.agent_id,"display_name":if c.display_name.is_empty(){&c.agent_id}else{&c.display_name},"role":"backup","standby_enabled":c.enabled,"version":reported_core_version(),"alias_sync_ack":alias_ack,
    "update_failed_version":env::current_exe().ok().and_then(|p|p.parent().map(|dir|dir.join("data").join("update-blocked-version.txt"))).and_then(|p|fs::read_to_string(p).ok()).map(|v|v.trim().trim_start_matches("mo").trim_start_matches('v').to_owned())});
+ let fb_ms=TEL_FB_ELAPSED_MS.load(Ordering::Relaxed);
+ let cloud_ms=TEL_CLOUD_MS.load(Ordering::Relaxed);
+ let mode_str=match TEL_MODE.load(Ordering::Relaxed){1=>"ACTIVE",2=>"STANDBY",3=>"MIRROR_ONLY",4=>"OFFLINE",_=>""};
+ let last_sync=TEL_LAST_SYNC_AT.lock().ok().and_then(|g|g.clone());
+ payload["telemetry"]=json!({
+  "poll_interval_seconds":TEL_POLL_SECONDS.load(Ordering::Relaxed),
+  "firebird_elapsed_ms":if fb_ms>=0{json!(fb_ms)}else{Value::Null},
+  "firebird_ok":match TEL_FB_OK.load(Ordering::Relaxed){1=>json!(false),2=>json!(true),_=>Value::Null},
+  "cloud_upload_ms":if cloud_ms>=0{json!(cloud_ms)}else{Value::Null},
+  "mode":if mode_str.is_empty(){Value::Null}else{json!(mode_str)},
+  "last_sync_at":last_sync,
+ });
  let web=web_update::status();
  for key in ["web_version","web_previous_version","web_update_supported"]{payload[key]=web[key].clone();}
  payload["web_update_status"]=web["status"].clone();
@@ -128,7 +172,7 @@ fn presence(c:&Config,coordinator_token:&str,alias_ack:Option<i64>)->Result<Valu
  }
  if let Some(result)=cloud_socket::call("presence",&payload,None){
    match result{
-     Ok(response)=>{record_core_presence();return Ok(response)},
+     Ok(response)=>{record_core_presence();apply_remote_sync_config(&response);return Ok(response)},
      Err(error) if cloud_socket::presence_fallback_allowed(&error)=>{
        traffic::record("presence","ws_fallback_http",1);
        eprintln!("MICS_PRESENCE_SOCKET_FALLBACK");
@@ -148,7 +192,7 @@ fn presence(c:&Config,coordinator_token:&str,alias_ack:Option<i64>)->Result<Valu
   })?;
  if result.status()!=200{return Err(format!("PRESENCE_HTTP_{}",result.status()))}
  let reply=result.into_json().map_err(|e|format!("Bad presence reply: {e}"));
- if reply.is_ok(){record_core_presence();}
+ if let Ok(ref resp)=reply{record_core_presence();apply_remote_sync_config(resp);}
  reply
 }
 thread_local!{
@@ -546,27 +590,42 @@ fn start_cloud_upload(c:Config,token:String,local:local_web::LocalState)->CloudJ
             if epoch!=Some(job.lease.epoch){
                 epoch=Some(job.lease.epoch);persisted.clear();live.clear();last_persist=None;last_live=None;
             }
-            let persist_due=last_persist.is_none_or(|t|t.elapsed()>=Duration::from_secs(CLOUD_PERSIST_SECONDS));
+            let persist_sec=CFG_PERSIST_SECONDS.load(Ordering::Relaxed);
+            let live_hb_sec=CFG_LIVE_HEARTBEAT_SECONDS.load(Ordering::Relaxed);
+            let persist_due=last_persist.is_none_or(|t|t.elapsed()>=Duration::from_secs(persist_sec));
             let critical=job.machines.iter().any(|m|{
                 let Some(no)=m["machine_no"].as_i64().map(|n|n as i32) else{return false};
                 persisted.get(&no).is_none_or(|base|critical_machine_fingerprint(m)!=base.fingerprint
                     || m["qty_ng"].as_i64().unwrap_or(0).max(0)!=base.qty_ng
                     || (m["qty_remaining"].as_i64().unwrap_or(0).max(0)==0&&base.qty_remaining>0))
             });
-            let heartbeat=last_live.is_none_or(|t|t.elapsed()>=Duration::from_secs(LIVE_HEARTBEAT_SECONDS));
+            let heartbeat=last_live.is_none_or(|t|t.elapsed()>=Duration::from_secs(live_hb_sec));
             let live_rows=if heartbeat{realtime_changed_machines(&job.machines,&BTreeMap::new(),job.now_ms)}else{realtime_changed_machines(&job.machines,&live,job.now_ms)};
             let persist_rows=if persist_due||critical{changed_cloud_machines(&job.machines,&persisted,job.now_ms)}else{Vec::new()};
             if !live_rows.is_empty(){
                 let payload=json!({"source":"mics-data","persist":false,"sampled_at":job.sampled_at.clone(),"machines":live_rows.iter().map(|(_,_,m)|m.clone()).collect::<Vec<_>>()});
+                let started=std::time::Instant::now();
                 match upload(&c,&token,&job.lease,payload){
-                    Ok(())=>{for (no,base,_) in live_rows{live.insert(no,base);}if heartbeat{last_live=Some(std::time::Instant::now());}local.record_sync("SYNCED");},
+                    Ok(())=>{
+                        TEL_CLOUD_MS.store(started.elapsed().as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);
+                        if let Ok(mut g)=TEL_LAST_SYNC_AT.lock(){*g=Some(Utc::now().to_rfc3339());}
+                        for (no,base,_) in live_rows{live.insert(no,base);}
+                        if heartbeat{last_live=Some(std::time::Instant::now());}
+                        local.record_sync("SYNCED");
+                    },
                     Err(e)=>{local.record_sync("RETRY_PENDING");eprintln!("MICS_LIVE_SYNC_FAILED {e}");}
                 }
             }
             if !persist_rows.is_empty()&&job.lease.valid(&c.agent_id){
                 let payload=json!({"source":"mics-data","persist":true,"sampled_at":job.sampled_at,"machines":persist_rows.iter().map(|(_,_,m)|m.clone()).collect::<Vec<_>>()});
+                let started=std::time::Instant::now();
                 match upload(&c,&token,&job.lease,payload){
-                    Ok(())=>{for (no,base,_) in persist_rows{persisted.insert(no,base);}last_persist=Some(std::time::Instant::now());},
+                    Ok(())=>{
+                        TEL_CLOUD_MS.store(started.elapsed().as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);
+                        if let Ok(mut g)=TEL_LAST_SYNC_AT.lock(){*g=Some(Utc::now().to_rfc3339());}
+                        for (no,base,_) in persist_rows{persisted.insert(no,base);}
+                        last_persist=Some(std::time::Instant::now());
+                    },
                     Err(e)=>{local.record_sync("RETRY_PENDING");eprintln!("MICS_PERSIST_SYNC_FAILED {e}");}
                 }
             }else if persist_due&&persist_rows.is_empty(){last_persist=Some(std::time::Instant::now());}
@@ -621,10 +680,14 @@ fn run(c: Config) -> Result<(), String> {
         let mut last_mirror:Option<std::time::Instant>=None;
         let mut last_mirror_schedule:Option<std::time::Instant>=None;
         let presence_inbox=if valid_url{start_presence(&c,&presence_secret,&local)}else{Default::default()};
-        local.set_poll_interval(STANDBY_MIRROR_SECONDS);
+        local.set_poll_interval(CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed));
+        TEL_MODE.store(3,Ordering::Relaxed);
         loop {
             drain_presence(&presence_inbox,&local);
-            if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(STANDBY_MIRROR_SECONDS)).unwrap_or(true){
+            let mirror_sec=CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed);
+            local.set_poll_interval(mirror_sec);
+            TEL_POLL_SECONDS.store(mirror_sec,Ordering::Relaxed);
+            if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(mirror_sec)).unwrap_or(true){
                 last_mirror=Some(std::time::Instant::now());
                 local.schedule_next_poll(None);
                 if valid_url&&!mirror_secret.is_empty(){
@@ -635,7 +698,7 @@ fn run(c: Config) -> Result<(), String> {
                     }
                 }
             }
-            let mirror_wait=remaining_poll_seconds(last_mirror,STANDBY_MIRROR_SECONDS);
+            let mirror_wait=remaining_poll_seconds(last_mirror,mirror_sec);
             local.schedule_next_poll(if valid_url&&!mirror_secret.is_empty(){Some(mirror_wait)}else{None});
             // Wake locally for control commands; do not increase mirror/network requests.
             thread::sleep(Duration::from_secs(mirror_wait.min(5)))
@@ -668,21 +731,26 @@ fn run(c: Config) -> Result<(), String> {
     loop {
         local.schedule_next_poll(None); // Current agent cycle is in progress.
         drain_presence(&presence_inbox,&local);
+        polling.set_fast(CFG_PRODUCTION_SECONDS.load(Ordering::Relaxed));
+        let sched_cfg_sec=CFG_SCHEDULE_SECONDS.load(Ordering::Relaxed);
+        let standby_cfg_sec=CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed);
         let mut next_wait=polling.production_seconds();
         let mut next_data_wait=polling.production_seconds();
         match acquire(&c, &coordinator_token) {
             Ok(Some(lease)) => {
                 local.set_mode("ACTIVE");
+                TEL_MODE.store(1,Ordering::Relaxed);
                 local.set_poll_interval(polling.production_seconds());
+                TEL_POLL_SECONDS.store(polling.production_seconds(),Ordering::Relaxed);
                 last_mirror=None;
                 let production_due=polling::due(last_data_poll,polling.production_seconds());
-                let schedule_due=polling::due(schedule_polled_at,polling.schedule_seconds(ACTIVE_SCHEDULE_SECONDS));
+                let schedule_due=polling::due(schedule_polled_at,polling.schedule_seconds(sched_cfg_sec));
                 let material_refresh_seconds=if materials_sync_failed {300}else{86400};
                 let material_due=polling::due(materials_polled_at,material_refresh_seconds);
                 // Independent deadlines: lease/presence wakes never force a Firebird query.
                 if !production_due&&!schedule_due&&!material_due{
                     let data_wait=remaining_poll_seconds(last_data_poll,polling.production_seconds())
-                        .min(remaining_poll_seconds(schedule_polled_at,polling.schedule_seconds(ACTIVE_SCHEDULE_SECONDS)));
+                        .min(remaining_poll_seconds(schedule_polled_at,polling.schedule_seconds(sched_cfg_sec)));
                     local.schedule_next_poll(Some(data_wait));
                     thread::sleep(Duration::from_secs(data_wait.min(lease_wait_seconds())));
                     continue
@@ -702,6 +770,8 @@ fn run(c: Config) -> Result<(), String> {
                 let elapsed=read_started.elapsed();
                 last_data_poll=Some(std::time::Instant::now());
                 let read_ok=result.as_ref().is_ok_and(|data|data["machines"].as_array().is_some_and(|a|!a.is_empty()));
+                TEL_FB_ELAPSED_MS.store(elapsed.as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);
+                TEL_FB_OK.store(if read_ok{2}else{1},Ordering::Relaxed);
                 traffic::firebird("production",elapsed,read_ok);
                 if polling.observe(elapsed,read_ok){
                     local.set_poll_interval(polling.production_seconds());
@@ -788,19 +858,22 @@ fn run(c: Config) -> Result<(), String> {
                     }
                 }
                 local.set_poll_interval(polling.production_seconds());
+                TEL_POLL_SECONDS.store(polling.production_seconds(),Ordering::Relaxed);
                 // UI reports the next local data update, not a lease renewal.
                 next_data_wait=remaining_poll_seconds(last_data_poll,polling.production_seconds())
-                    .min(remaining_poll_seconds(schedule_polled_at,polling.schedule_seconds(ACTIVE_SCHEDULE_SECONDS)));
+                    .min(remaining_poll_seconds(schedule_polled_at,polling.schedule_seconds(sched_cfg_sec)));
                 next_wait=next_data_wait.min(lease_wait_seconds());
             }
             Ok(None) => {
                 local.set_mode("STANDBY");
-                local.set_poll_interval(STANDBY_MIRROR_SECONDS);
+                TEL_MODE.store(2,Ordering::Relaxed);
+                local.set_poll_interval(standby_cfg_sec);
+                TEL_POLL_SECONDS.store(standby_cfg_sec,Ordering::Relaxed);
                 firebird_conn=None;
                 previous_hash.clear();
                 clear_cloud_job(&cloud_jobs);
                 schedule_polled_at=None;last_data_poll=None;
-                if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(STANDBY_MIRROR_SECONDS)).unwrap_or(true){
+                if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(standby_cfg_sec)).unwrap_or(true){
                     last_mirror=Some(std::time::Instant::now());
                     let full=polling::due(last_mirror_schedule,STANDBY_SCHEDULE_SECONDS);
                     match mirror::refresh(&c,&sync_token,&local,!full){
@@ -808,11 +881,11 @@ fn run(c: Config) -> Result<(), String> {
                         Err(e)=>eprintln!("STANDBY_LOCAL_MIRROR_FAILED {e}"),
                     }
                 }
-                next_data_wait=remaining_poll_seconds(last_mirror,STANDBY_MIRROR_SECONDS);
+                next_data_wait=remaining_poll_seconds(last_mirror,standby_cfg_sec);
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));
