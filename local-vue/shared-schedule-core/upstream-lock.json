@@ -1,0 +1,10 @@
+{
+  "source_commit": "4a455bc6f72350b092741bc52c6d1ce258d58c15",
+  "files": {
+    "schedule-core.js": "88085503b304b17f880a54f558f6f98ff7654ca8",
+    "schedule-view.js": "b2b87c3130a630352a01f7dddc05cc57b184fec1",
+    "mics-color-match.js": "da5be98895a22b13a4cfa1913b1065ebcc13caad",
+    "excel-daily-drying.js": "9096cac0417830334f0ddc69c6f3edec61522dd2",
+    "mics-time-reference.js": "b66c501735893f128851e833a5621bad64ec4d0c"
+  }
+}

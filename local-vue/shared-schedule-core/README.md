@@ -1,5 +1,7 @@
 # Offline schedule core snapshot
 
-Canonical source: [Machine-control commit b58aea16999e3edf020d67884ee37ce90171ddaa](https://github.com/maedandori/machine-control/commit/b58aea16999e3edf020d67884ee37ce90171ddaa). The three JavaScript files here are byte-for-byte snapshots from worker/. Do not edit independently; replace together from a verified upstream commit. Local build copies them into the offline package. The Rust agent's weekly JSON generator is not migrated by this change.
+Machine-control is the canonical source. `upstream-lock.json` pins the five shared JavaScript modules to Git blob hashes from one upstream commit. Update the copies and lock together; never change the offline modules independently. The web CI verifies the exact Git blob hashes and compares the installed copies with the packaged files. Machine-control also checks these public offline copies after source changes and daily; a mismatch requires synchronizing and releasing the offline web package.
 
-ETA and view adapter copied from Machine-control commit f9444b3da7a84283d75d84e8e0dd310aa1c77b16. Local web keeps its existing 120-second sample freshness guard; no remote dependency.
+The local web remains fully offline at runtime, retains its existing 120-second live sample freshness guard, and has no remote dependency. The Rust agent's weekly JSON generator is not migrated by this change.
+
+Current pinned upstream commit: `4a455bc6f72350b092741bc52c6d1ce258d58c15` (PR #62 candidate). Release only after both repositories pass CI and upstream is accepted.

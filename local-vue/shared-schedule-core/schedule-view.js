@@ -1,5 +1,5 @@
 // Pure snapshot presentation adapter. No network, timers or database access.
-import {annotateSchedule,scheduleResolvers,normalizeMold} from './schedule-core.js';
+import {annotateSchedule,scheduleResolvers,normalizeMold,applyRepeatedChangeTimes} from './schedule-core.js';
 import {normalizeColorText} from './mics-color-match.js';
 const text=v=>String(v??'').trim();
 const stamp=v=>text(v).replace('T',' ').slice(0,19);
@@ -60,7 +60,7 @@ export function cachedScheduleAnnotations(rows,cfg){
 }
 export function viewScheduleAnnotations(rows,cfg,resolvers=scheduleResolvers(cfg)){
  const ordered=productionOrder(rows);
- return cachedScheduleAnnotations(ordered,cfg)||annotateSchedule(ordered,resolvers);
+ return applyRepeatedChangeTimes(cachedScheduleAnnotations(ordered,cfg)||annotateSchedule(ordered,resolvers));
 }
 const eq=(a,b)=>normalizeColorText(a)===normalizeColorText(b);
 export function cachedChangeTypes(prevMold,prevColor,row,prevStamp,prevAlias,cfg){
