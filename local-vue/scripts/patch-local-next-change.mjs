@@ -8,7 +8,7 @@ export function patchNextChange(root){
  common=once(common,'export async function refreshLocalSchedule() {','export async function refreshLocalSchedule(force=false) {','schedule function');
  common=once(common,'if (Date.now() - scheduleRequestedAt < 5000 && lastScheduleText) return;','if (!force && Date.now() - scheduleRequestedAt < 5000 && lastScheduleText) return;','schedule throttle');
  save('js/common.js',common);
- let s=read('js/dashboard-app.js');
+ let s="import {forecastMicsEnd} from './mics-time-reference.js';\n"+read('js/dashboard-app.js');
  const a=s.indexOf('function findNextChange(m, sched, aliasCfg) {');
  const b=s.indexOf('\nfunction calcMetrics(m, schedules, aliasCfg) {',a);
  if(a<0||b<=a)throw Error('Missing next-change function');
@@ -23,14 +23,14 @@ export function patchNextChange(root){
   ' if(!found.length)return null;',
   ' const before=found.filter(({r})=>Number.isFinite(time(r.start_at))&&time(r.start_at)<=Date.now());',
   ' const current=before.length?before[before.length-1]:found[0],cur=current.r;',
-  ' const color=extractColor({color:cur.color,product_name:cur.product_name||m.product_name},cfg),stamp=extractStamp(cur,cfg),alias=extractMoldAlias(cur,cfg);',
+  ' const annotations=annotateScheduleChanges(rows,cfg);',
   ' let between=0;',
   ' for(let i=current.i+1;i<rows.length;i++){',
   '  const r=rows[i],t=time(r.start_at),end=time(r.end_at);',
-  '  if(!r.mold_no){if(Number.isFinite(t)&&Number.isFinite(end)&&end>t)between+=(end-t)/1000;continue}',
-  '  const types=detectChangeTypes(cur.mold_no||m.mold_no,color,r,stamp,alias,cfg);',
-  "  if(!types.length&&norm(r.product_name)!==norm(cur.product_name||m.product_name))types.push('品番替え');",
-  '  if(types.length)return {types,type:types.join("・"),row:r,nextColor:extractColor(r,cfg),between};',
+  '  const item=annotations[i];',
+  '  const types=[...(item?.types||[])];',
+  "  if(!types.length&&r.mold_no&&!/サンプル|テスト|TEST/i.test([r.product_name,r.mold_name,r.color].join(' ').normalize('NFKC'))&&norm(r.product_name)!==norm(cur.product_name||m.product_name))types.push('品番替え');",
+  '  if(types.length)return {types,type:types.join("・"),row:r,nextColor:item?.curColor||extractColor(r,cfg),between};',
   '  if(Number.isFinite(t)&&Number.isFinite(end)&&end>t)between+=(end-t)/1000;',
   ' }',
   ' return null;',
@@ -38,6 +38,7 @@ export function patchNextChange(root){
   ''
  ].join('\n');
  s=s.slice(0,a)+classifier+s.slice(b);
+ if(!/import[\\s\\S]*?\\bannotateScheduleChanges\\b[\\s\\S]*?from ['\"]\\.\\/common\\.js['\"]/.test(s))s="import {annotateScheduleChanges} from './common.js';\n"+s;
  s=once(s,'void refreshLocalSchedule().then(() => {','void refreshLocalSchedule(true).then(() => {','SSE force');
  const oldEta=[
   '  if (change && change.row && etaSec != null) {',
@@ -45,13 +46,12 @@ export function patchNextChange(root){
   '    changeAt = sampled ? new Date(sampled.getTime() + changeSec * 1000) : null;',
   '  }'].join('\n');
  const newEta=[
-  "  if(change?.row&&['200','210'].includes(String(m.status_code))&&m.qty_remaining!=null",
-  '     &&m.pick_qty!=null&&m.cycle_seconds!=null&&cyc>0&&pick>0&&Number.isFinite(remaining)',
-  '     &&remaining>=0&&sampled&&sampled.getTime()<=Date.now()+60000',
-  '     &&Date.now()-sampled.getTime()<=120000){',
-  '    changeSec=Math.ceil(remaining/pick)*cyc+Math.max(0,Number(change.between)||0);',
-  '    changeAt=new Date(Date.now()+changeSec*1000);',
-  '  }'].join('\n');
+  '  const forecastNow=Date.now();',
+  '  const forecastEnd=forecastMicsEnd(m,forecastNow);',
+  '  if(change?.row&&forecastEnd!==null&&sampled&&forecastNow-sampled.getTime()<=120000){',
+  '    changeAt=new Date(forecastEnd+Math.max(0,Number(change.between)||0)*1000);',
+  '    changeSec=Math.max(0,(changeAt.getTime()-forecastNow)/1000);',
+  '  }'].join('\\n');
  s=once(s,oldEta,newEta,'ETA');
  const start=s.indexOf('              <div class="sec-border border-t pt-1.5 mt-1.5">');
  const stop=s.indexOf('            </article>',start);
