@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
 concurrency:
   group: mics-only-windows-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
     runs-on: windows-latest
@@ -108,7 +108,7 @@ jobs:
       - name: Test offline 7-day change schedule wiring
         run: node --test local-vue/tests/weekly-7day-offline.test.mjs
       - name: Test Japanese interface labels
-        run: node --test local-vue/tests/japanese-ui.test.mjs
+        run: node --test local-vue/tests/japanese-ui.test.mjs local-vue/tests/shared-schedule-core.test.mjs local-vue/tests/workflow-routing.test.mjs
       - name: Test Rust
         run: cargo test
       - name: Compile Windows EXEs
@@ -187,8 +187,21 @@ jobs:
             dist/MICS-Only-Launcher-Windows.zip
             dist/MICS-Core-Windows.zip
           if-no-files-found: error
-      - name: Publish GitHub Release
+      - name: Check if release tag already exists
+        id: check_tag
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $tag = "v${{ steps.version.outputs.version }}"
+          $existing = git ls-remote origin "refs/tags/$tag"
+          if ([string]::IsNullOrWhiteSpace($existing)) {
+            "exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            Write-Output "Tag $tag already exists; skipping release overwrite."
+            "exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.check_tag.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}

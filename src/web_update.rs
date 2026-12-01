@@ -84,7 +84,8 @@ mod windows {
         let _=atomic(&request,&Request{target:target.to_owned(),id:Some(id)});
     }
     fn record(root:&Path,r:&Request,phase:&str,message:Option<&str>){
-        let _=atomic(&root.join("data/web-update-status.json"),&json!({"command_id":r.id,"target":r.target,"status":phase,"message":message}));
+        let cmd_id=r.id.or_else(||read_json(&root.join("data/web-update-status.json"))["command_id"].as_i64());
+        let _=atomic(&root.join("data/web-update-status.json"),&json!({"command_id":cmd_id,"target":r.target,"status":phase,"message":message}));
     }
     fn download(root:&Path,v:&str)->Result<PathBuf,String>{
         let agent=ureq::AgentBuilder::new().timeout(Duration::from_secs(120)).build();
@@ -105,6 +106,7 @@ mod windows {
         let stage=root.join("www").join(format!(".web-stage-{v}"));
         if stage.exists(){fs::remove_dir_all(&stage).map_err(err)?}
         fs::create_dir_all(&stage).map_err(err)?;
+        let result=(||->Result<PathBuf,String>{
         let zip=stage.join("web.zip");let out=stage.join("unpacked");
         let mut file=fs::File::create(&zip).map_err(err)?;
         let mut reader=agent.get(&url).set("User-Agent","mics-web-updater").call().map_err(err)?.into_reader().take(LIMIT+1);
@@ -129,8 +131,10 @@ mod windows {
         // Never overwrite a published generation, including one still used by a browser.
         if dest.exists(){return Err("Web version already exists; publish a new version".into())}
         fs::rename(&out,&dest).map_err(err)?;
-        let _=fs::remove_dir_all(stage);
         Ok(dest)
+        })();
+        let _=fs::remove_dir_all(&stage);
+        result
     }
     fn apply(root:&Path,r:&Request)->Result<(),String>{
         let old=state(root);let current=selected(root);

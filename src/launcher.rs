@@ -329,6 +329,13 @@ mod windows {
                                         next_restart=Instant::now();
                                     }else{child=trial.take();}
                                     let _=fs::remove_file(&blocked);
+                                    if let Some(stage_dir)=update.path.parent(){let _=fs::remove_dir_all(stage_dir);}
+                                    if let Ok(entries)=fs::read_dir(root.join("data")){
+                                        for entry in entries.flatten(){
+                                            let p=entry.path();
+                                            if p!=marker && p.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("core-promoted-")){let _=fs::remove_file(p);}
+                                        }
+                                    }
                                     failures=0;start_at=Instant::now();last_health=start_at;
                                     log(&root,"CORE_UPDATE_SUCCESS");
                                 }

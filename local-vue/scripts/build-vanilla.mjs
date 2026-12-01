@@ -329,7 +329,7 @@ dashboardLink.addEventListener('click',e=>{
 productButton.addEventListener('click',openProducts);
 $('#mics-products-search',page).addEventListener('input',render);
 $('#mics-products-sort',page).addEventListener('change',render);
-if('EventSource' in window){try{const sse=new EventSource('/api/live');sse.addEventListener('mics-json',e=>{if(!showing)return;try{const kind=JSON.parse(e.data).kind;if(kind==='machines'||kind==='schedule')void load()}catch{}})}catch{}}
+window.addEventListener('mics-local-json-live',e=>{if(!showing)return;try{const kind=JSON.parse(e.detail).kind;if(kind==='machines'||kind==='schedule')void load()}catch{}});
 document.addEventListener('DOMContentLoaded',removeOldChrome);
 if(document.readyState!=='loading')removeOldChrome();
 // The original runtime mounts its controls asynchronously and may replace them

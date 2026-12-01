@@ -123,7 +123,8 @@ try{
   $f=Join-Path $stage $n
   if(!(Test-Path -LiteralPath $f -PathType Leaf) -or (Get-Item -LiteralPath $f).Length -lt 100KB){throw "Invalid executable: $n"}
  }
- $vueName='vue-'+$Version
+ $cleanVersion=$Version -replace '^(mo|v)',''
+ $vueName='vue-v'+$cleanVersion
  $vueSrc=Join-Path (Join-Path $stage 'www') $vueName
  $vueDest=Join-Path (Join-Path $Target 'www') $vueName
  if(!(Test-Path -LiteralPath (Join-Path $vueSrc 'index.html'))){throw 'Template index missing'}

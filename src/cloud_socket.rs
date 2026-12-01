@@ -132,9 +132,10 @@ impl Channel{
    traffic::record(op,"ws_sent",1);
    let deadline=Instant::now()+Duration::from_secs(20);
    while Instant::now()<deadline{
-    let remain=deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(15)).max(Duration::from_millis(100));
+    let remain=deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
     set_ws_read_timeout(ws,remain);
     match ws.read().map_err(|_|"Socket response failed")?{
+     Message::Text(text) if text=="pong"=>{},
      Message::Text(text)=>{
       traffic::record(op,"ws_received",1);
       let response:Value=serde_json::from_str(&text).map_err(|_|"Invalid socket response")?;

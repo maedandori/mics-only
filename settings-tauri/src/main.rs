@@ -154,7 +154,7 @@ fn update_state(tracker:tauri::State<'_,Tracker>)->Result<UpdateState,String>{tr
 fn start_update(tracker:tauri::State<'_,Tracker>)->Result<(),String>{
  let dir=root()?;
  let mut s=tracker.0.lock().map_err(|_|"更新状況を取得できません。")?;
- if !dir.join("mics-core-a.exe").is_file(){return Err("Launcher/Core の初回導入が必要です。".into())}
+ if !dir.join("mics-core-a.exe").is_file() && !dir.join("mics-core-b.exe").is_file() && !dir.join("data/core-state.json").is_file(){return Err("Launcher/Core の初回導入が必要です。".into())}
  fs::create_dir_all(dir.join("data")).map_err(|_|"更新要求を保存できません。")?;
  fs::write(dir.join("data/core-update.request"),"settings").map_err(|_|"更新要求を保存できません。")?;
  *s=UpdateState{running:false,percent:100,message:"Core 更新を要求しました。待機状態で Launcher が適用します。".into(),staged:false,failed:false};

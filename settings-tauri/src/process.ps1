@@ -13,8 +13,10 @@ switch($env:MICS_SETTINGS_ACTION){
  'start' { StartOwn }
  'stop' { foreach($p in @(OwnAgents)){Stop-Process -Id $p.ProcessId -ErrorAction Stop} }
  'restart' {
-  foreach($p in @(OwnAgents)){Stop-Process -Id $p.ProcessId -ErrorAction Stop}
-  Start-Sleep -Milliseconds 750
+  $running=@(OwnAgents)
+  foreach($p in $running){Stop-Process -Id $p.ProcessId -ErrorAction Stop}
+  foreach($p in $running){Wait-Process -Id $p.ProcessId -Timeout 15 -ErrorAction SilentlyContinue}
+  Start-Sleep -Milliseconds 300
   StartOwn
  }
  'web' { Start-Process 'http://127.0.0.1:8787/' }

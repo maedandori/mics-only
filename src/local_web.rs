@@ -4,6 +4,7 @@ use std::{fs, io::{Read,Write},  net::{TcpListener,TcpStream}, path::{Path,PathB
 
 static VUE_ASSETS_STATE: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_WEB_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_SSE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone)]
 pub struct LocalState {
@@ -360,6 +361,14 @@ fn receive_template_json(stream:&mut TcpStream,first_bytes:&[u8],state:&LocalSta
 // Local file metadata is checked by a single agent-side watcher. No JSON polling
 // requests are made by the browser while this stream remains connected.
 fn serve_live_json(mut stream:TcpStream,state:&LocalState){
+ if ACTIVE_SSE_CLIENTS.fetch_add(1,Ordering::AcqRel)>=16 {
+  ACTIVE_SSE_CLIENTS.fetch_sub(1,Ordering::Release);
+  reply(&mut stream,"503 Service Unavailable","text/plain",b"Too many live streams","no-store");
+  return
+ }
+ struct SseGuard;
+ impl Drop for SseGuard { fn drop(&mut self){ ACTIVE_SSE_CLIENTS.fetch_sub(1,Ordering::Release); } }
+ let _guard=SseGuard;
  let head=b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-store\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'\r\n\r\n";
  if stream.write_all(head).is_err()||stream.write_all(b"retry: 2500\n: connected\n\n").is_err(){return}
  let (tx,rx)=mpsc::channel::<&'static str>();
@@ -503,11 +512,15 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
     }
     if let Some((file,name))=template_settings_file(state,route){
         if method=="PUT"{
-            receive_template_json(&mut stream,&buf[..n],state,route);
+            reply(&mut stream,"405 Method Not Allowed","application/json; charset=utf-8",
+                br#"{"ok":false,"error":"Read-only aliases. Edit in Machine-Control Admin and pull D1 -> local."}"#,"no-store");
             return
         }
         // Browser reads only local JSON; Cloudflare is handled by the agent thread.
-        let fallback=www_dir().join(concat!("vue-v",env!("CARGO_PKG_VERSION"))).join("data").join(name);
+        let www=www_dir();
+        let fallback=super::web_update::active_dir(&www).map(|(_,dir)|dir)
+            .unwrap_or_else(||www.join(concat!("vue-v",env!("CARGO_PKG_VERSION"))))
+            .join("data").join(name);
         let raw=fs::read(file).or_else(|_|fs::read(fallback)).unwrap_or_else(|_|
             if name=="change-aliases.json"{b"{\"color\":[],\"mold\":[],\"stamp\":[]}".to_vec()}
             else{b"{\"default\":{},\"codes\":{}}".to_vec()});
@@ -593,10 +606,11 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
                 }
             }
         }
-        let from_disk=fs::read(&path).ok().filter(|bytes|{
+        let read_valid=|p:&Path|fs::read(p).ok().filter(|bytes|{
             serde_json::from_slice::<Value>(bytes).ok()
                 .and_then(|v|v.get("machines").and_then(Value::as_array).cloned()).is_some()
         });
+        let from_disk=read_valid(&path).or_else(||read_valid(&path.with_extension("json.bak")));
         if let (Some(t),Some(bytes))=(mtime,from_disk.as_ref()) {
             if let Ok(mut guard)=state.change_schedule_cache.lock() {
                 *guard=Some((t,bytes.clone()));
@@ -754,7 +768,7 @@ pub fn start(state:LocalState)->Result<(),String>{
         for client in listener.incoming(){
             match client{
                 Ok(stream)=>{
-                    if ACTIVE_WEB_CLIENTS.fetch_add(1,Ordering::AcqRel)<32 {
+                    if ACTIVE_WEB_CLIENTS.fetch_add(1,Ordering::AcqRel)<48 {
                         let st=state.clone();
                         thread::spawn(move ||{
                             serve(stream,&st);

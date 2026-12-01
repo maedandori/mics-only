@@ -61,8 +61,8 @@ export function annotateSchedule(rows,resolvers){
  });
 }
 export function sortSchedule(rows){
- return [...rows].sort((a,b)=>String(a?.start_at||'').localeCompare(String(b?.start_at||''))||
-  String(a?.sequence??'').localeCompare(String(b?.sequence??''),undefined,{numeric:true}));
+ return Array.isArray(rows)?[...rows].sort((a,b)=>String(a?.start_at||'').localeCompare(String(b?.start_at||''))||
+  String(a?.sequence??'').localeCompare(String(b?.sequence??''),undefined,{numeric:true})):[];
 }
 
 // Factory JST and exact-order carryover, shared across schedule views.

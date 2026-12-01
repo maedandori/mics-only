@@ -203,14 +203,18 @@ fn connect_firebird(c: &Config, password: &str) -> Result<rsfbclient::SimpleConn
     b.connect().map(Into::into).map_err(|e| e.to_string())
 }
 fn read_with_conn(c: &Config, password: &str, conn: &mut Option<rsfbclient::SimpleConnection>) -> Result<Value, String> {
-    if conn.is_none() {
+    let reused = conn.is_some();
+    if !reused {
         *conn = Some(connect_firebird(c, password)?);
     }
     let db = conn.as_mut().ok_or("Firebird connection unavailable")?;
     match read_from_db(db) {
         Ok(v) => Ok(v),
-        Err(_) => {
+        Err(first_err) => {
             *conn = None;
+            if !reused {
+                return Err(first_err);
+            }
             let mut fresh = connect_firebird(c, password)?;
             let v = read_from_db(&mut fresh)?;
             *conn = Some(fresh);
@@ -549,6 +553,7 @@ fn run(c: Config) -> Result<(), String> {
     #[cfg(windows)] web_update::start();
     let mut firebird_conn: Option<rsfbclient::SimpleConnection> = None;
     let mut last_cloud_persist: Option<std::time::Instant> = None;
+    let mut realtime_cloud_state: BTreeMap<i32, CloudMachineBaseline> = BTreeMap::new();
     // Fetch alias from D1 in the agent, not from the browser. Works in standby,
     // active and mirror-only modes and never blocks the web UI.
     local_web::start_alias_sync(local.clone());
@@ -643,7 +648,7 @@ fn run(c: Config) -> Result<(), String> {
                 let read_grant=acquire(&c,&coordinator_token);
                 if !matches!(read_grant,Ok(Some(ref grant)) if grant.epoch==lease.epoch){
                     local.set_mode("STANDBY");local.record_sync("LEASE_LOST");
-                    firebird_conn=None;previous_hash.clear();previous_cloud_state.clear();last_data_poll=None;schedule_polled_at=None;
+                    firebird_conn=None;last_cloud_persist=None;previous_hash.clear();previous_cloud_state.clear();realtime_cloud_state.clear();last_data_poll=None;schedule_polled_at=None;
                     thread::sleep(Duration::from_secs(lease_wait_seconds()));continue
                 }
                 let read_started=std::time::Instant::now();
@@ -660,7 +665,7 @@ fn run(c: Config) -> Result<(), String> {
                     Ok(mut data) => {
                         if !read_grant.as_ref().ok().and_then(|g|g.as_ref()).is_some_and(|g|g.valid(&c.agent_id)){
                             local.record_sync("LEASE_LOST");
-                            previous_hash.clear();previous_cloud_state.clear();
+                            firebird_conn=None;last_cloud_persist=None;previous_hash.clear();previous_cloud_state.clear();realtime_cloud_state.clear();
                             eprintln!("LEASE_EXPIRED_DURING_READ");
                         } else if data["machines"].as_array().is_none_or(|a| a.is_empty()) {
                             local.record_sync("READ_EMPTY");
@@ -680,13 +685,24 @@ fn run(c: Config) -> Result<(), String> {
                                 || last_cloud_persist.is_none_or(|t| t.elapsed() >= Duration::from_secs(CLOUD_PERSIST_SECONDS));
                             let critical_changed = machines_slice.iter().any(|m| {
                                 let Some(no) = m["machine_no"].as_i64().map(|n| n as i32) else { return false };
-                                previous_cloud_state.get(&no).is_none_or(|base| critical_machine_fingerprint(m) != base.fingerprint)
+                                previous_cloud_state.get(&no).is_none_or(|base| {
+                                    critical_machine_fingerprint(m) != base.fingerprint
+                                        || m["qty_ng"].as_i64().unwrap_or(0).max(0) != base.qty_ng
+                                        || (m["qty_remaining"].as_i64().unwrap_or(0).max(0) == 0 && base.qty_remaining > 0)
+                                })
                             });
-                            let should_persist = persist_due || critical_changed;
-                            let changed = if should_persist {
+                            let persist_candidates = if persist_due || critical_changed {
                                 changed_cloud_machines(&machines_slice, &previous_cloud_state, now_ms)
                             } else {
-                                realtime_changed_machines(&machines_slice, &previous_cloud_state, now_ms)
+                                Vec::new()
+                            };
+                            if persist_due && persist_candidates.is_empty() {
+                                last_cloud_persist = Some(std::time::Instant::now());
+                            }
+                            let (should_persist, changed) = if !persist_candidates.is_empty() {
+                                (true, persist_candidates)
+                            } else {
+                                (false, realtime_changed_machines(&machines_slice, &realtime_cloud_state, now_ms))
                             };
                             if !changed.is_empty() {
                                 match acquire(&c, &coordinator_token) {
@@ -700,7 +716,10 @@ fn run(c: Config) -> Result<(), String> {
                                         match upload(&c, &sync_token, &new_lease, cloud_payload) {
                                             Ok(()) => {
                                                 for (no, base, _) in changed {
-                                                    previous_cloud_state.insert(no, base);
+                                                    realtime_cloud_state.insert(no, base.clone());
+                                                    if should_persist {
+                                                        previous_cloud_state.insert(no, base);
+                                                    }
                                                 }
                                                 if should_persist {
                                                     last_cloud_persist = Some(std::time::Instant::now());
@@ -711,7 +730,7 @@ fn run(c: Config) -> Result<(), String> {
                                             Err(e) => {local.record_sync("RETRY_PENDING");eprintln!("{e}");},
                                         }
                                     }
-                                    _ => {local.record_sync("LEASE_LOST");eprintln!("LEASE_LOST: discard snapshot");},
+                                    _ => {firebird_conn=None;local.record_sync("LEASE_LOST");eprintln!("LEASE_LOST: discard snapshot");},
                                 }
                             }
                         }
@@ -779,8 +798,10 @@ fn run(c: Config) -> Result<(), String> {
                 local.set_mode("STANDBY");
                 local.set_poll_interval(STANDBY_MIRROR_SECONDS);
                 firebird_conn=None;
+                last_cloud_persist=None;
                 previous_hash.clear();
                 previous_cloud_state.clear();
+                realtime_cloud_state.clear();
                 schedule_polled_at=None;last_data_poll=None;
                 if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(STANDBY_MIRROR_SECONDS)).unwrap_or(true){
                     last_mirror=Some(std::time::Instant::now());
@@ -792,7 +813,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); firebird_conn=None; previous_hash.clear(); previous_cloud_state.clear(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { local.set_mode("OFFLINE"); firebird_conn=None; last_cloud_persist=None; previous_hash.clear(); previous_cloud_state.clear(); realtime_cloud_state.clear(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));

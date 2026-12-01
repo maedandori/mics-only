@@ -270,6 +270,7 @@ pub fn detect_drying_resins(row: &Value) -> Vec<String> {
         let has_pc = contains_ascii_word(&norm_lower, "pc");
         let has_nylon = norm_upper.contains("ナイロン") || contains_ascii_word(&norm_lower, "nylon");
         let has_as = contains_ascii_word(&norm_lower, "as");
+        let has_h50 = contains_ascii_word(&norm_lower, "h-50");
 
         for (hit, label) in [
             (has_abs, "ABS"),
@@ -277,6 +278,7 @@ pub fn detect_drying_resins(row: &Value) -> Vec<String> {
             (has_pc, "PC"),
             (has_nylon, "ナイロン"),
             (has_as, "AS"),
+            (has_h50, "H-50"),
         ] {
             if hit && !out.iter().any(|x| x == label) {
                 out.push(label.to_string());
