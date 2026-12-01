@@ -10,7 +10,7 @@ const dashboard=readFileSync(root+'dashboard-app.js','utf8')
 const start=dashboard.indexOf('function findNextChange(')
 const end=dashboard.indexOf('\nfunction calcMetrics(',start)
 assert.ok(start>=0 && end>start,'Next-change classifier must exist')
-const getNext=new Function('parseDate','extractColor','extractStamp','extractMoldAlias','detectChangeTypes','annotateScheduleChanges',
+const getNext=new Function('parseDate','extractColor','extractStamp','extractMoldAlias','detectChangeTypes','sharedAnnotateNext',
  dashboard.slice(start,end)+'\nreturn findNextChange;')(
  common.parseDate,common.extractColor,common.extractStamp,common.extractMoldAlias,common.detectChangeTypes,common.annotateScheduleChanges
 )

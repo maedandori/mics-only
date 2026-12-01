@@ -38,7 +38,9 @@ export function patchNextChange(root){
   ''
  ].join('\n');
  s=s.slice(0,a)+classifier+s.slice(b);
- if(!/import[\\s\\S]*?\\bannotateScheduleChanges\\b[\\s\\S]*?from ['\"]\\.\\/common\\.js['\"]/.test(s))s="import {annotateScheduleChanges} from './common.js';\n"+s;
+ // Use a distinct local binding so an existing common.js import cannot collide.
+ s="import {annotateScheduleChanges as sharedAnnotateNext} from './common.js';\n"+s;
+ s=s.replace('const annotations=annotateScheduleChanges(rows,cfg);','const annotations=sharedAnnotateNext(rows,cfg);');
  s=once(s,'void refreshLocalSchedule().then(() => {','void refreshLocalSchedule(true).then(() => {','SSE force');
  const oldEta=[
   '  if (change && change.row && etaSec != null) {',
