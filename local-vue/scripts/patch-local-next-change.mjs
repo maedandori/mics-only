@@ -53,7 +53,7 @@ export function patchNextChange(root){
   '  if(change?.row&&forecastEnd!==null&&sampled&&forecastNow-sampled.getTime()<=120000){',
   '    changeAt=new Date(forecastEnd+Math.max(0,Number(change.between)||0)*1000);',
   '    changeSec=Math.max(0,(changeAt.getTime()-forecastNow)/1000);',
-  '  }'].join('\\n');
+  '  }'].join('\n');
  s=once(s,oldEta,newEta,'ETA');
  const start=s.indexOf('              <div class="sec-border border-t pt-1.5 mt-1.5">');
  const stop=s.indexOf('            </article>',start);
