@@ -28,3 +28,23 @@ test('offline ETA uses the exact shared calculation and projection without netwo
  const result=common.annotateScheduleChanges([...projected.rows].sort((a,b)=>a.start_at.localeCompare(b.start_at)),{color:[],mold:[],stamp:[]});
  assert.deepEqual(result.map(x=>x.r.order_no),['A','B','C']);assert.deepEqual(result.map(x=>x.types),[[],['型替え','色替え'],['色替え']]);
 });
+
+import {createHash} from 'node:crypto';
+test('offline shared modules match pinned upstream Git blobs',()=>{
+ const base='local-vue/shared-schedule-core/';
+ const lock=JSON.parse(readFileSync(base+'upstream-lock.json','utf8'));
+ assert.match(lock.source_commit,/^[0-9a-f]{40}$/);
+ assert.deepEqual(Object.keys(lock.files).sort(),['excel-daily-drying.js','mics-color-match.js','mics-time-reference.js','schedule-core.js','schedule-view.js']);
+ for(const [name,sha] of Object.entries(lock.files)){
+  const bytes=readFileSync(base+name);
+  const actual=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+  assert.equal(actual,sha,'Shared core differs from pinned upstream: '+name);
+ }
+});
+test('offline change view assigns repeated mold +60m and color +30m',()=>{
+ const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
+ const make=(seq,mold_no,color,start_at)=>({sequence:String(seq),order_no:'O'+seq,mold_no,color,start_at:'2026-12-01 '+start_at+':00',product_name:'product'});
+ const rows=[make(1,'M1','white','08:00'),make(2,'M2','white','09:00'),make(3,'M3','white','12:00'),make(4,'M3','black','13:00'),make(5,'M3','white','15:00'),make(6,'M4','white','16:00')];
+ assert.deepEqual(common.annotateScheduleChanges(rows,cfg).filter(x=>x.types.length).map(x=>x.r.start_at.slice(11,16)),['09:00','10:00','13:00','13:30','16:00']);
+ assert.equal(rows[2].start_at,'2026-12-01 12:00:00');
+});
