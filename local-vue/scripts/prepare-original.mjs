@@ -530,7 +530,7 @@ patchPastelLocal(root);
 console.log('Prepared '+count+' original MICS Vue assets for local JSON and offline bundling');
 
  // Exact versioned snapshot of the canonical online schedule engine.
- for(const name of ['schedule-core.js','mics-color-match.js','excel-daily-drying.js']){
+ for(const name of ['schedule-core.js','mics-color-match.js','excel-daily-drying.js','mics-time-reference.js','schedule-view.js']){
   writeFileSync(resolve(root,'js',name),readFileSync(resolve('shared-schedule-core',name),'utf8'));
  }
  const sharedCommon=readFileSync(commonPath,'utf8');
@@ -542,12 +542,35 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
  let rewritten=sharedCommon;
  for(const name of ['extractColor','detectChangeTypes','annotateScheduleChanges','extractDryingMold'])rewritten=renameShared(rewritten,name);
  writeFileSync(commonPath,rewritten+`\nimport {resolveAliasColor as sharedColor} from './mics-color-match.js';
- import {annotateSchedule as coreAnnotate,detectScheduleChange as coreDetect,scheduleResolvers as coreResolvers} from './schedule-core.js';
+ import {detectScheduleChange as coreDetect,scheduleResolvers as coreResolvers} from './schedule-core.js';
+ import {viewScheduleAnnotations} from './schedule-view.js';
  import {dryingAliasLabel as sharedDryingAlias} from './excel-daily-drying.js';
  export function extractColor(row,cfg=null){return sharedColor(row,(cfg||getAliasConfig())?.color||[]);}
  export function detectChangeTypes(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,cfg=null){
   return coreDetect(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,coreResolvers(cfg||getAliasConfig()));
  }
- export function annotateScheduleChanges(rows,cfg=null){return coreAnnotate(rows,coreResolvers(cfg||getAliasConfig()));}
+ export function annotateScheduleChanges(rows,cfg=null){return viewScheduleAnnotations(rows,cfg||getAliasConfig());}
  export function extractDryingMold(row,cfg=null){return sharedDryingAlias(row,(cfg||getAliasConfig()).drying);}
  `);
+
+// Forecast only the immediate next raw order; keep classification in raw production order.
+{
+ const file=resolve(root,'js/change-schedule-app.js');
+ let source=readFileSync(file,'utf8');
+ const access='state.data.schedules';
+ if(!source.includes(access))throw Error('Local schedule projection anchor missing');
+ source=source.replaceAll(access,'liveForecastSchedules()');
+ const anchor='    function collectMachineEvents(m) {';
+ if(source.split(anchor).length!==2)throw Error('Local schedule collector anchor');
+ source=source.replace(anchor,`    function liveForecastSchedules() {
+      const raw=state.data?.schedules||{};
+      const now=Date.now();
+      const machines=(state.data?.machines||[]).filter(m=>{
+        const sampled=parseMicsTime(m.sampled_at);
+        return sampled!==null&&sampled<=now+60000&&now-sampled<=120000;
+      });
+      return projectMicsSchedules(machines,raw,now)||raw;
+    }
+`+anchor);
+ writeFileSync(file,"import {projectMicsSchedules,parseMicsTime} from './mics-time-reference.js';\n"+source);
+}

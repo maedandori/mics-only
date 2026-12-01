@@ -10,9 +10,9 @@ const dashboard=readFileSync(root+'dashboard-app.js','utf8')
 const start=dashboard.indexOf('function findNextChange(')
 const end=dashboard.indexOf('\nfunction calcMetrics(',start)
 assert.ok(start>=0 && end>start,'Next-change classifier must exist')
-const getNext=new Function('parseDate','extractColor','extractStamp','extractMoldAlias','detectChangeTypes',
+const getNext=new Function('parseDate','extractColor','extractStamp','extractMoldAlias','detectChangeTypes','sharedAnnotateNext',
  dashboard.slice(start,end)+'\nreturn findNextChange;')(
- common.parseDate,common.extractColor,common.extractStamp,common.extractMoldAlias,common.detectChangeTypes
+ common.parseDate,common.extractColor,common.extractStamp,common.extractMoldAlias,common.detectChangeTypes,common.annotateScheduleChanges
 )
 const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[],animations:[]})
 const t=(delta)=>new Date(Date.now()+delta*60000).toISOString()
@@ -51,7 +51,7 @@ test('node shows change type, predicted/scheduled time, next product, and reuses
  assert.ok(dashboard.includes('次の品番'))
  assert.ok(dashboard.includes("types.push('品番替え')"))
  assert.ok(dashboard.includes('refreshLocalSchedule(true)'))
- assert.ok(dashboard.includes("m.qty_remaining!=null"))
+ assert.ok(dashboard.includes('forecastMicsEnd(m,forecastNow)'))
  assert.ok(!dashboard.includes("fetch('/api/mics/machines'"))
 })
 
@@ -78,3 +78,9 @@ test('machine cards count down every minute in JST using predicted or scheduled 
  now=Date.parse('2026-11-19T00:25:00+09:00');intervals[0]()
  assert.equal(scheduled.textContent,'(予定時刻経過)')
 })
+
+test('offline classification preserves previous production mold through samples and missing mold numbers',()=>{
+ const special={rows:[row(1,'A','Production','M1','WHITE',-60,60),row(2,'S','サンプル','SAMPLE','BLACK',60,90),row(3,'B','Next','M1','BLACK',90,120)]};
+ const next=getNext({order_no:'A',mold_no:'M1',product_name:'Production'},special,cfg);
+ assert.equal(next.row.order_no,'B');assert.deepEqual(next.types,['色替え']);
+});
