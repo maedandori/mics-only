@@ -45,6 +45,13 @@ test('offline change view assigns repeated mold +60m and color +30m',()=>{
  const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
  const make=(seq,mold_no,color,start_at)=>({sequence:String(seq),order_no:'O'+seq,mold_no,color,start_at:'2026-12-01 '+start_at+':00',product_name:'product'});
  const rows=[make(1,'M1','white','08:00'),make(2,'M2','white','09:00'),make(3,'M3','white','12:00'),make(4,'M3','black','13:00'),make(5,'M3','white','15:00'),make(6,'M4','white','16:00')];
- assert.deepEqual(common.annotateScheduleChanges(rows,cfg).filter(x=>x.types.length).map(x=>x.r.start_at.slice(11,16)),['09:00','10:00','13:00','13:30','16:00']);
+ assert.deepEqual(common.annotateScheduleChanges(rows,cfg).filter(x=>x.types.length).map(x=>x.r.start_at.slice(11,16)),['09:00','13:00','13:00','15:30','18:00']);
  assert.equal(rows[2].start_at,'2026-12-01 12:00:00');
+});
+
+test('offline machine 19 second mold change offsets its own planned 18:30 to 19:30',()=>{
+ const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
+ const rows=['08:00','13:10','18:30'].map((time,i)=>({sequence:String(i),order_no:'O'+i,mold_no:'M'+i,color:'white',product_name:'product',machine_no:19,start_at:'2026-12-01 '+time+':00'}));
+ assert.deepEqual(common.annotateScheduleChanges(rows,cfg).filter(x=>x.types.length).map(x=>x.r.start_at.slice(11,16)),['13:10','19:30']);
+ assert.equal(rows[2].start_at,'2026-12-01 18:30:00');
 });

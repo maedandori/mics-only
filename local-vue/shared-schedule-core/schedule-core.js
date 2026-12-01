@@ -92,12 +92,13 @@ export function activePriorSchedule(items,window,nowMs,live,date){
 }
 
 // Repeated change estimates are a display/dispatch plan, not raw MICS timestamps.
-// Per machine and original JST shift, consecutive operations of the same kind
-// use fixed slots. An intervening different kind starts a new run.
-// A simultaneous mold/color operation uses the mold slot, as in the Excel feed.
+// Per machine and original JST shift, count each kind independently. The nth
+// change is its OWN original planned time plus (n-1)*duration, not the prior
+// change's projected time. A combined mold/color operation counts as mold.
+// A fresh live cycle ETA replaces the estimate for the immediate next order.
 export const REPEAT_CHANGE_MINUTES=Object.freeze({mold:60,color:30});
 export function applyRepeatedChangeTimes(items){
- const anchors=new Map();
+ const counts=new Map();
  return (items||[]).map(item=>{
   const prop=item.r?'r':'row',row=item[prop];
   if(!row)return item;
@@ -109,11 +110,11 @@ export function applyRepeatedChangeTimes(items){
   const local=new Date(raw+9*3600000),minutes=local.getUTCHours()*60+local.getUTCMinutes();
   const day=new Date(local.getTime()-(minutes<450?86400000:0)).toISOString().slice(0,10);
   const shift=minutes>=450&&minutes<1140?'day':'night';
-  const key=String(row.machine_no??'')+'|'+day+'|'+shift;
-  const prior=anchors.get(key);
-  // A new live cycle forecast is authoritative for the next actual operation.
-  const next=prior?.kind!==kind||row.forecast_source==='cycle'?Math.max(at,prior?.at??at):prior.at+REPEAT_CHANGE_MINUTES[kind]*60000;
-  anchors.set(key,{kind,at:next});
+  const key=String(row.machine_no??'')+'|'+day+'|'+shift+'|'+kind;
+  const count=counts.get(key)||0;
+  counts.set(key,count+1);
+  if(row.forecast_source==='cycle')return item;
+  const next=raw+count*REPEAT_CHANGE_MINUTES[kind]*60000;
   if(next===at)return item;
   const start_at=new Date(next+9*3600000).toISOString().slice(0,19).replace('T',' ');
   return {...item,[prop]:{...row,planned_start_at:planned,start_at,forecast_source:'repeat_change'}};
