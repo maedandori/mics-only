@@ -1,6 +1,6 @@
 {
   "productName": "MICS-only 設定",
-  "version": "0.2.78",
+  "version": "0.2.79",
   "identifier": "jp.maedandori.mics-only.settings",
   "build": {
     "frontendDist": "ui"

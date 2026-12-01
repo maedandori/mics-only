@@ -283,6 +283,9 @@ fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> 
     let pick = if has_pick {
         "COALESCE(TRIM(CAST(W.REALPICKQTY AS VARCHAR(24))), '')"
     } else { "CAST('' AS VARCHAR(24))" };
+    let today_ng = if has_today {
+        "COALESCE(TRIM(CAST(W.TODAYQTYNG AS VARCHAR(24))), '')"
+    } else { "CAST('' AS VARCHAR(24))" };
 
     let sql = format!(
         "SELECT TRIM(CAST(W.MACHINENO AS VARCHAR(24))),
@@ -292,7 +295,7 @@ fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> 
          COALESCE(TRIM(CAST(T.TOOLNO AS VARCHAR(80))), ''),
          COALESCE(TRIM(CAST(T.TOOLNAME AS VARCHAR(255))), ''),
          COALESCE(TRIM(CAST(W.TOTALQTYOK AS VARCHAR(24))), ''),
-         COALESCE(TRIM(CAST(W.TOTALQTYNG AS VARCHAR(24))), ''),
+         (COALESCE(TRIM(CAST(W.TOTALQTYNG AS VARCHAR(24))), '') || '|' || {today_ng}),
          COALESCE(TRIM(CAST(W.STAFFNAME AS VARCHAR(100))), ''),
          COALESCE(TRIM(CAST(W.QTYPLAN AS VARCHAR(24))), ''),
          COALESCE(TRIM(CAST(W.REALCYCLETIME AS VARCHAR(24))), ''),
@@ -310,24 +313,20 @@ fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> 
     );
     type Row = (String,String,String,String,String,String,String,String,String,String,String,String,String);
     let rows: Vec<Row> = db.query(&sql, ()).map_err(|e| e.to_string())?;
-    // A separate query avoids extending the 13-column Firebird row tuple.
-    // MICS maintains TODAYQTYNG itself, so no local shift subtraction is needed.
-    let mut today_by_machine: BTreeMap<i32,i64> = BTreeMap::new();
-    if has_today {
-        let today_values: Vec<(String,String)> = db.query(
-            "SELECT TRIM(CAST(MACHINENO AS VARCHAR(24))), COALESCE(TRIM(CAST(TODAYQTYNG AS VARCHAR(24))), '') FROM MACHINEWORK WHERE MACHINENO IN (5,6,7,8,10,11,12,13,14,15,16,17,18,19)", ()
-        ).map_err(|e|e.to_string())?;
-        for (no,ng) in today_values {
-            if let (Ok(n),Ok(count))=(no.parse::<i32>(),ng.parse::<i64>()) {
-                if count>=0 {today_by_machine.entry(n).and_modify(|v|*v=(*v).max(count)).or_insert(count);}
-            }
-        }
-    }
     let qty = |s: &str| s.trim().parse::<i64>().unwrap_or(0).max(0);
     let mut result: BTreeMap<i32, Value> = BTreeMap::new();
-    for (machine, order, status, product, tool_no, mold, good, bad, staff, plan, cycle, scheduled_end, pick) in rows {
+    for (machine, order, status, product, tool_no, mold, good, bad_pair, staff, plan, cycle, scheduled_end, pick) in rows {
         let Ok(no) = machine.parse::<i32>() else {continue};
+        let (bad, today_raw) = bad_pair.split_once('|').unwrap_or((&bad_pair, ""));
+        let today_count = if has_today {
+            today_raw.trim().parse::<i64>().ok().filter(|&c| c >= 0)
+        } else { None };
         if let Some(existing) = result.get_mut(&no) {
+            if let Some(count) = today_count {
+                let prev = existing["qty_ng_shift"].as_i64().unwrap_or(0);
+                existing["qty_ng_shift"] = json!(prev.max(count));
+                existing["qty_ng_shift_status"] = json!("mics_today");
+            }
             if existing["order_no"] != order || existing["mold_name"] != mold {
                 existing["status_code"] = json!("AMBIGUOUS");
                 existing["mold_name"] = json!("");
@@ -342,9 +341,9 @@ fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> 
         result.insert(no, json!({
             "machine_no": no, "order_no":order, "status_code":status,
             "product_name":product, "mold_no":tool_no, "mold_name":mold,
-            "qty_plan":p, "qty_ok":ok, "qty_ng":qty(&bad),
-             "qty_ng_shift":today_by_machine.get(&no).copied(),
-             "qty_ng_shift_status":if today_by_machine.contains_key(&no){"mics_today"}else{"unavailable"},
+            "qty_plan":p, "qty_ok":ok, "qty_ng":qty(bad),
+             "qty_ng_shift":today_count,
+             "qty_ng_shift_status":if today_count.is_some(){"mics_today"}else{"unavailable"},
             "qty_remaining":(p-ok).max(0),
             "cycle_seconds":cycle.parse::<f64>().ok(),
             "target_cycle_seconds":target.trim().parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0),
