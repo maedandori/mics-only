@@ -47,7 +47,27 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
  for field in ["MACHINENO","MACHINESEQ","MORDERNO","PARTSNO","PARTSNAME","TOOLENTRYNO","MSTART","MEND","DELETEFLG","CALCQTYMREMAIN"]{
   if !known.contains(field){return Err(format!("SCHEDULE missing {field}; keeping previous D1 snapshot"))}
  }
+ static MORDER_FIELDS:std::sync::OnceLock<BTreeSet<String>>=std::sync::OnceLock::new();
+ let morder_known=match MORDER_FIELDS.get(){
+  Some(fields)=>fields.clone(),
+  None=>{
+   let fields:Vec<(String,)>=db.query(
+    "SELECT TRIM(RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='MORDER'",()
+   ).map_err(|e|e.to_string())?;
+   let set:BTreeSet<String>=fields.into_iter().map(|(f,)|f.to_ascii_uppercase()).collect();
+   let _=MORDER_FIELDS.set(set.clone());
+   set
+  }
+ };
  let color=if known.contains("COLORNAME"){"S.COLORNAME"}else if known.contains("COLOR"){"S.COLOR"}else{"NULL"};
+ let sched_plan_col=["QTYPLAN","PLANQTY","MPLANQTY","QTYORDER","ORDERQTY"].into_iter().find(|c|known.contains(*c));
+ let morder_plan_col=["QTYPLAN","PLANQTY","ORDERQTY","QTYORDER"].into_iter().find(|c|morder_known.contains(*c));
+ let plan_expr=match (sched_plan_col,morder_plan_col){
+  (Some(sc),Some(mc))=>format!("COALESCE(CASE WHEN S.{sc}>0 THEN S.{sc} ELSE NULL END,(SELECT FIRST 1 O.{mc} FROM MORDER O WHERE O.MORDERNO=S.MORDERNO AND COALESCE(O.DELETEFLG,0)=0 AND O.{mc}>0 ORDER BY O.ENTRYNO DESC))"),
+  (Some(sc),None)=>format!("S.{sc}"),
+  (None,Some(mc))=>format!("(SELECT FIRST 1 O.{mc} FROM MORDER O WHERE O.MORDERNO=S.MORDERNO AND COALESCE(O.DELETEFLG,0)=0 AND O.{mc}>0 ORDER BY O.ENTRYNO DESC)"),
+  (None,None)=>"CAST(NULL AS BIGINT)".to_string(),
+ };
  let sql=format!(
   "SELECT TRIM(CAST(S.MACHINENO AS VARCHAR(24))), \
   COALESCE(TRIM(CAST(S.MACHINESEQ AS VARCHAR(30))),''), \
@@ -59,7 +79,8 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   COALESCE(TRIM(CAST(T.TOOLNAME AS VARCHAR(255))),''), \
   COALESCE(TRIM(CAST({color} AS VARCHAR(100))),''), \
   COALESCE(TRIM(CAST(S.MSTART AS VARCHAR(40))),''), \
-  COALESCE(TRIM(CAST(S.MEND AS VARCHAR(40))), ''), COALESCE(TRIM(CAST(S.CALCQTYMREMAIN AS VARCHAR(40))), '') \
+  COALESCE(TRIM(CAST(S.MEND AS VARCHAR(40))), ''), \
+  (COALESCE(TRIM(CAST(S.CALCQTYMREMAIN AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST({plan_expr} AS VARCHAR(40))), '')) \
   FROM SCHEDULE S LEFT JOIN TOOL T ON T.ENTRYNO=S.TOOLENTRYNO \
   WHERE COALESCE(S.DELETEFLG,0)=0 AND S.MACHINENO IN (5,6,7,8,10,11,12,13,14,15,16,17,18,19) \
   AND S.MSTART < TIMESTAMP '{end}' AND (S.MEND >= TIMESTAMP '{first}' OR S.MSTART >= TIMESTAMP '{first}') \
@@ -69,7 +90,8 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
  let mut out=Vec::new();
  let materials=super::materials::schedule_material_profiles();
  let mut mapped=0usize;
- for (machine,sequence,order,product,parts_no,entry,mold_no,mold_name,color,start,end,remaining) in rows{
+ for (machine,sequence,order,product,parts_no,entry,mold_no,mold_name,color,start,end,qty_pair) in rows{
+  let (remaining,plan_raw)=qty_pair.split_once('|').unwrap_or((&qty_pair,""));
   let number=machine.parse::<i32>().map_err(|_|"Invalid machine number")?;
   if !MACHINES.contains(&number){return Err("Unexpected machine number".into())}
   let profile=materials.get(&parts_no);
@@ -78,7 +100,7 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   let part_weight_raw=profile.and_then(|p|p.part_weight_raw.clone());
   if !material_names.is_empty(){mapped+=1;}
   out.push(json!({"machine_no":number,"sequence":sequence,"order_no":order,
-   "parts_no":parts_no,"qty_remaining":remaining.trim().parse::<i64>().ok().filter(|n|*n>=0),"material_names":material_names,
+   "parts_no":parts_no,"qty_plan":plan_raw.trim().parse::<i64>().ok().filter(|n|*n>=0),"qty_remaining":remaining.trim().parse::<i64>().ok().filter(|n|*n>=0),"material_names":material_names,
    "material_details":material_details,"part_weight_raw":part_weight_raw,
    "product_name":product,"tool_entry_no":entry,"mold_no":mold_no,
    "mold_name":mold_name,"color":color,"start_at":normalize_time(&start)?,
