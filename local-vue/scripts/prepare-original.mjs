@@ -540,7 +540,7 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
   return s.replace(anchor,'function legacy'+name+'(');
  }
  let rewritten=sharedCommon;
- for(const name of ['extractColor','detectChangeTypes','annotateScheduleChanges','extractDryingMold'])rewritten=renameShared(rewritten,name);
+ for(const name of ['extractColor','detectChangeTypes','annotateScheduleChanges','extractDryingMold','matchAliasRule'])rewritten=renameShared(rewritten,name);
  writeFileSync(commonPath,rewritten+`\nimport {resolveAliasColor as sharedColor} from './mics-color-match.js';
  import {detectScheduleChange as coreDetect,scheduleResolvers as coreResolvers} from './schedule-core.js';
  import {viewScheduleAnnotations} from './schedule-view.js';
@@ -551,6 +551,29 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
  }
  export function annotateScheduleChanges(rows,cfg=null){return viewScheduleAnnotations(rows,cfg||getAliasConfig());}
  export function extractDryingMold(row,cfg=null){return sharedDryingAlias(row,(cfg||getAliasConfig()).drying);}
+ const aliasRuleCache=new WeakMap();
+ export function matchAliasRule(text,rules){
+  const s=String(text||'').trim();
+  if(!s||!Array.isArray(rules)||!rules.length)return '';
+  let candidates=aliasRuleCache.get(rules);
+  if(!candidates){
+   candidates=[];
+   for(let i=0;i<rules.length;i++){
+    const rule=rules[i];
+    if(!rule||!rule.canonical)continue;
+    for(const a of rule.aliases||[]){
+     if(a)candidates.push({alias:a,canonical:rule.canonical,idx:i});
+    }
+   }
+   candidates.sort((x,y)=>(y.alias.length-x.alias.length)||(x.idx-y.idx));
+   aliasRuleCache.set(rules,candidates);
+  }
+  const lower=s.toLowerCase();
+  for(const c of candidates){
+   if(aliasTokenMatches(s,lower,c.alias))return c.canonical;
+  }
+  return '';
+ }
  `);
 
 // Forecast only the immediate next raw order; keep classification in raw production order.

@@ -254,7 +254,7 @@ pub fn sync_aliases_now(state:&LocalState)->Result<(),String>{
 }
 fn fetch_cloud_alias(state:&LocalState){
  let refresh=state.alias_last_check.lock().ok().map(|mut last|{
-  if last.as_ref().is_some_and(|t|t.elapsed()<Duration::from_secs(300)){false}
+  if last.as_ref().is_some_and(|t|t.elapsed()<Duration::from_secs(1800)){false}
   else{*last=Some(Instant::now());true}
  }).unwrap_or(false);
  if refresh{
@@ -264,7 +264,7 @@ fn fetch_cloud_alias(state:&LocalState){
 pub fn start_alias_sync(state:LocalState){
  thread::spawn(move ||loop{
   fetch_cloud_alias(&state);
-  thread::sleep(Duration::from_secs(300));
+  thread::sleep(Duration::from_secs(1800));
  });
 }
 

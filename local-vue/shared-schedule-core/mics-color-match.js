@@ -1,7 +1,15 @@
 // Shared color matching for the MICS web UI and Worker. No database writes.
 export const normalizeColorText=value=>String(value??'').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\s+/g,'').toUpperCase()
 const asciiWord=/^[A-Z0-9][A-Z0-9-]*$/
+const compiledColorRulesCache=new WeakMap()
+function compileRuleRegex(token){
+ if(!asciiWord.test(token)||token.length===1)return null
+ const pattern=token.split('').join('\\s*')
+ return new RegExp('(?:^|[^A-Z0-9])'+pattern+'(?=$|[^A-Z0-9])')
+}
 export function buildColorRules(groups=[],fallback=[]){
+ const useCache=Array.isArray(groups)&&(!Array.isArray(fallback)||fallback.length===0)
+ if(useCache&&compiledColorRulesCache.has(groups))return compiledColorRulesCache.get(groups)
  const rules=[]
  const add=(g,priority)=>{
   const label=String(g?.canonical??g?.label??'').trim()
@@ -9,12 +17,14 @@ export function buildColorRules(groups=[],fallback=[]){
   const key=normalizeColorText(label)
   for(const raw of [label,...(Array.isArray(g.aliases)?g.aliases:[])]){
    const alias=String(raw??'').trim(),token=normalizeColorText(alias)
-   if(token)rules.push({key,label,alias,token,priority})
+   if(token)rules.push({key,label,alias,token,priority,regex:compileRuleRegex(token)})
   }
  }
  for(const g of Array.isArray(groups)?groups:[])add(g,0)
  for(const g of Array.isArray(fallback)?fallback:[])add(g,1)
- return rules.sort((a,b)=>b.token.length-a.token.length||a.priority-b.priority)
+ rules.sort((a,b)=>b.token.length-a.token.length||a.priority-b.priority)
+ if(useCache)compiledColorRulesCache.set(groups,rules)
+ return rules
 }
 function containsColor(value,rule,explicit){
  const text=normalizeColorText(value)
@@ -24,8 +34,8 @@ function containsColor(value,rule,explicit){
  if(rule.token.length===1)return false
  // Keep word boundaries for ASCII tokens while tolerating spaces inside aliases.
  const source=String(value??'').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').toUpperCase()
- const pattern=rule.token.split('').join('\\s*')
- return new RegExp('(?:^|[^A-Z0-9])'+pattern+'(?=$|[^A-Z0-9])').test(source)
+ const re=rule.regex||compileRuleRegex(rule.token)
+ return re?re.test(source):false
 }
 export function resolveColorRule(row,rules){
  const raw=String(row?.color??'').trim(), product=String(row?.product_name??'')
