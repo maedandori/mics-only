@@ -24,6 +24,46 @@ fn normalize_time(s:&str)->Result<String,String>{
  Ok(date.to_string())
 }
 
+// Only existing, explicitly recognized plan fields may supply a planned quantity.
+const PLAN_FIELDS:[&str;5]=["QTYPLAN","PLANQTY","MPLANQTY","QTYORDER","ORDERQTY"];
+fn coalesce_expr(expressions:Vec<String>)->String{
+ match expressions.len(){
+  0=>"CAST(NULL AS BIGINT)".to_string(),
+  1=>expressions.into_iter().next().unwrap(),
+  _=>format!("COALESCE({})",expressions.join(",")),
+ }
+}
+fn plan_columns(fields:&BTreeSet<String>,alias:&str)->Vec<String>{
+ PLAN_FIELDS.iter().filter(|c|fields.contains(**c)).map(|c|format!("CASE WHEN {alias}.{c}>0 THEN {alias}.{c} ELSE NULL END")).collect()
+}
+fn planned_quantity_expr(schedule:&BTreeSet<String>,orders:&BTreeSet<String>)->String{
+ let mut sources=plan_columns(schedule,"S");
+ let order_fields=plan_columns(orders,"O");
+ if !order_fields.is_empty()&&orders.contains("MORDERNO")&&orders.contains("ENTRYNO"){
+  let value=coalesce_expr(order_fields);
+  let deleted=if orders.contains("DELETEFLG"){" AND COALESCE(O.DELETEFLG,0)=0"}else{""};
+  let parts=if orders.contains("PARTSNO")&&schedule.contains("PARTSNO"){" AND O.PARTSNO=S.PARTSNO"}else{""};
+  sources.push(format!("(SELECT FIRST 1 {value} FROM MORDER O WHERE O.MORDERNO=S.MORDERNO{parts}{deleted} AND {value} IS NOT NULL ORDER BY O.ENTRYNO DESC)"));
+ }
+ // MACHINEWORK.QTYPLAN is already used by the live reader. Never substitute
+ // a different machine/order; reject ambiguous or nonpositive live values.
+ sources.push("(SELECT CASE WHEN MIN(W.QTYPLAN)=MAX(W.QTYPLAN) AND MIN(W.QTYPLAN)>0 THEN MAX(W.QTYPLAN) ELSE NULL END FROM MACHINEWORK W WHERE W.MORDERNO=S.MORDERNO AND W.MACHINENO=S.MACHINENO AND S.MORDERNO IS NOT NULL AND TRIM(CAST(S.MORDERNO AS VARCHAR(60)))<>'')".to_string());
+ coalesce_expr(sources)
+}
+fn quantity_fields(fields:&BTreeSet<String>)->String{
+ fields.iter().filter(|f|f.contains("QTY")||f.contains("PLAN")||f.contains("QUANTITY")||f.contains("COUNT")).cloned().collect::<Vec<_>>().join(",")
+}
+fn parse_plan_quantity(raw:&str)->Option<i64>{
+ let raw=raw.trim();
+ // Firebird scaled NUMERIC values may be rendered as 1500.000.
+ let integer=match raw.split_once('.'){
+  Some((n,f)) if !f.is_empty()&&f.bytes().all(|b|b==b'0')=>n,
+  Some(_)=>return None,
+  None=>raw,
+ };
+ integer.parse::<i64>().ok().filter(|n|*n>=0&&*n<=9_007_199_254_740_991)
+}
+
 fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&str)->Result<Vec<Value>,String>{
  let mut b=rsfbclient::builder_pure_rust();
  b.host(host).port(port).db_name(db_name).user(user).pass(password);
@@ -60,14 +100,12 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   }
  };
  let color=if known.contains("COLORNAME"){"S.COLORNAME"}else if known.contains("COLOR"){"S.COLOR"}else{"NULL"};
- let sched_plan_col=["QTYPLAN","PLANQTY","MPLANQTY","QTYORDER","ORDERQTY"].into_iter().find(|c|known.contains(*c));
- let morder_plan_col=["QTYPLAN","PLANQTY","ORDERQTY","QTYORDER"].into_iter().find(|c|morder_known.contains(*c));
- let plan_expr=match (sched_plan_col,morder_plan_col){
-  (Some(sc),Some(mc))=>format!("COALESCE(CASE WHEN S.{sc}>0 THEN S.{sc} ELSE NULL END,(SELECT FIRST 1 O.{mc} FROM MORDER O WHERE O.MORDERNO=S.MORDERNO AND COALESCE(O.DELETEFLG,0)=0 AND O.{mc}>0 ORDER BY O.ENTRYNO DESC))"),
-  (Some(sc),None)=>format!("S.{sc}"),
-  (None,Some(mc))=>format!("(SELECT FIRST 1 O.{mc} FROM MORDER O WHERE O.MORDERNO=S.MORDERNO AND COALESCE(O.DELETEFLG,0)=0 AND O.{mc}>0 ORDER BY O.ENTRYNO DESC)"),
-  (None,None)=>"CAST(NULL AS BIGINT)".to_string(),
- };
+ let plan_expr=planned_quantity_expr(&known,&morder_known);
+ // Log schema names only, not production orders or credentials, once per process.
+ static LOGGED_PLAN_SCHEMA:std::sync::OnceLock<()>=std::sync::OnceLock::new();
+ LOGGED_PLAN_SCHEMA.get_or_init(||{
+  println!("SCHEDULE_PLAN_SCHEMA SCHEDULE=[{}] MORDER=[{}]",quantity_fields(&known),quantity_fields(&morder_known));
+ });
  let sql=format!(
   "SELECT TRIM(CAST(S.MACHINENO AS VARCHAR(24))), \
   COALESCE(TRIM(CAST(S.MACHINESEQ AS VARCHAR(30))),''), \
@@ -100,11 +138,20 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   let part_weight_raw=profile.and_then(|p|p.part_weight_raw.clone());
   if !material_names.is_empty(){mapped+=1;}
   out.push(json!({"machine_no":number,"sequence":sequence,"order_no":order,
-   "parts_no":parts_no,"qty_plan":plan_raw.trim().parse::<i64>().ok().filter(|n|*n>=0),"qty_remaining":remaining.trim().parse::<i64>().ok().filter(|n|*n>=0),"material_names":material_names,
+   "parts_no":parts_no,"qty_plan":parse_plan_quantity(plan_raw),"qty_remaining":remaining.trim().parse::<i64>().ok().filter(|n|*n>=0),"material_names":material_names,
    "material_details":material_details,"part_weight_raw":part_weight_raw,
    "product_name":product,"tool_entry_no":entry,"mold_no":mold_no,
    "mold_name":mold_name,"color":color,"start_at":normalize_time(&start)?,
    "end_at":if end.is_empty(){Value::Null}else{json!(normalize_time(&end)?)} }));
+ }
+ let missing=out.iter().filter(|r|r["qty_plan"].is_null()).count();
+ static LAST_PLAN_COVERAGE:std::sync::Mutex<Option<(usize,usize)>>=std::sync::Mutex::new(None);
+ if let Ok(mut last)=LAST_PLAN_COVERAGE.lock(){
+  let current=(out.len(),missing);
+  if *last!=Some(current){
+   println!("SCHEDULE_PLAN_COVERAGE total={} present={} missing={}",current.0,current.0-current.1,current.1);
+   *last=Some(current);
+  }
  }
  println!("SCHEDULE_MATERIAL_MATCH matched={} total={}",mapped,out.len());
  Ok(out)
@@ -183,4 +230,29 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
     if result["ok"]!=true{return Err("Schedule sync not acknowledged".into())}
     fs::write(ack,digest).map_err(|e|e.to_string())?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod planned_quantity_tests{
+ use super::*;
+ fn set(values:&[&str])->BTreeSet<String>{values.iter().map(|v|v.to_string()).collect()}
+ #[test]
+ fn scaled_integer_quantities_are_not_lost(){
+  for (raw,expected) in [("1500",Some(1500)),("1500.000",Some(1500)),(" 0.00 ",Some(0)),("12.25",None),("",None),("-1",None),("9007199254740992",None)]{
+   assert_eq!(parse_plan_quantity(raw),expected);
+  }
+ }
+ #[test]
+ fn plans_consider_all_available_columns_and_use_exact_order_machine_fallback(){
+  let expr=planned_quantity_expr(&set(&["PARTSNO","QTYPLAN","PLANQTY"]),&set(&["MORDERNO","ENTRYNO","PARTSNO","QTYPLAN","ORDERQTY","DELETEFLG"]));
+  for expected in ["S.QTYPLAN","S.PLANQTY","O.QTYPLAN","O.ORDERQTY","O.MORDERNO=S.MORDERNO","O.PARTSNO=S.PARTSNO","W.MORDERNO=S.MORDERNO","W.MACHINENO=S.MACHINENO","MIN(W.QTYPLAN)=MAX(W.QTYPLAN)"]{assert!(expr.contains(expected),"{expr}");}
+  assert!(!expr.contains("CALCQTYMREMAIN"));
+ }
+ #[test]
+ fn unknown_schema_does_not_guess_plan_or_reference_missing_order_columns(){
+  let expr=planned_quantity_expr(&set(&["CALCQTYMREMAIN"]),&set(&["QTYPLAN"]));
+  assert!(!expr.contains("FROM MORDER"));
+  assert!(!expr.contains("CALCQTYMREMAIN"));
+  assert!(expr.contains("W.QTYPLAN"));
+ }
 }
