@@ -155,10 +155,30 @@ pub fn match_alias_rule(text: &str, rules: &[CompiledRule]) -> String {
 }
 
 pub fn extract_color(row: &Value, cfg: &AliasConfig) -> String {
+    if let Some(arr) = row.get("material_names").and_then(Value::as_array) {
+        for m in arr {
+            if let Some(s) = m.as_str() {
+                let matched = match_alias_rule(s, &cfg.color);
+                if !matched.is_empty() {
+                    return matched;
+                }
+            }
+        }
+    } else if let Some(arr) = row.get("material_details").and_then(Value::as_array) {
+        for d in arr {
+            if let Some(s) = d.get("name").and_then(Value::as_str) {
+                let matched = match_alias_rule(s, &cfg.color);
+                if !matched.is_empty() {
+                    return matched;
+                }
+            }
+        }
+    }
     if let Some(col) = row.get("color").and_then(Value::as_str) {
         let t = col.trim();
         if !t.is_empty() {
-            return t.to_string();
+            let matched = match_alias_rule(t, &cfg.color);
+            return if matched.is_empty() { t.to_string() } else { matched };
         }
     }
     let prod = row.get("product_name").and_then(Value::as_str).unwrap_or("");
@@ -452,6 +472,7 @@ pub fn build_weekly_change_schedule(
         });
 
         let mut prev_mold: Option<String> = None;
+        let mut prev_row: Option<&Value> = None;
         let mut prev_mold_name = String::new();
         let mut prev_color = String::new();
         let mut prev_stamp = String::new();
@@ -474,11 +495,13 @@ pub fn build_weekly_change_schedule(
             };
 
             let p_mold = prev_mold.clone().unwrap_or_default();
+            let p_row = prev_row;
             let p_mold_name = prev_mold_name.clone();
             let p_color = prev_color.clone();
             let p_stamp = prev_stamp.clone();
 
             prev_mold = Some(mold_no.to_string());
+            prev_row = Some(row);
             prev_mold_name = row.get("mold_name").and_then(Value::as_str).unwrap_or("").to_string();
             prev_color = cur_color.clone();
             prev_stamp = cur_stamp.clone();
@@ -500,9 +523,31 @@ pub fn build_weekly_change_schedule(
             }
 
             let is_mold_or_color = types.iter().any(|t| t == "型替え" || t == "色替え");
+            let is_color_change = types.iter().any(|t| t == "色替え");
             let drying_mold_label = extract_drying_mold(row, alias_cfg);
-            let drying = is_mold_or_color && !drying_mold_label.is_empty();
             let drying_resins = detect_drying_resins(row);
+            let row_needs_drying = !drying_mold_label.is_empty() || !drying_resins.is_empty();
+            let drying = if !is_mold_or_color || !row_needs_drying {
+                false
+            } else if is_color_change {
+                true
+            } else if let Some(pr) = p_row {
+                let prev_resins = detect_drying_resins(pr);
+                let prev_needs = !extract_drying_mold(pr, alias_cfg).is_empty() || !prev_resins.is_empty();
+                if !prev_needs {
+                    true
+                } else {
+                    let mut cur_sig = drying_resins.clone();
+                    cur_sig.sort();
+                    cur_sig.dedup();
+                    let mut prev_sig = prev_resins;
+                    prev_sig.sort();
+                    prev_sig.dedup();
+                    cur_sig != prev_sig
+                }
+            } else {
+                true
+            };
             let mut display_types = types.clone();
             if drying && !display_types.iter().any(|t| t == "乾燥") {
                 display_types.push("乾燥".to_string());

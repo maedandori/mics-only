@@ -37,8 +37,7 @@ export function patchDryingTemplate(root){
   " return '';",
   "}",
   "export const isDryingMold=(row,cfg)=>Boolean(extractDryingMold(row,cfg));",
-  "export const isDryingChange=(row,types,cfg)=>Boolean(Array.isArray(types) &&",
-  "  (types.includes('型替え')||types.includes('色替え')) && (isDryingMold(row,cfg) || (typeof coreDryingMaterials==='function' && coreDryingMaterials(row).length>0)));",
+  "export const isDryingChange=(row,types,cfg,prevRow=null)=>coreIsDryingTransition({row,prevRow,types,dryingGroups:(cfg||getAliasConfig()).drying||[]});",
   "",
   ].join('\n');
   return once(s,'export function extractMoldAlias(',fn+'export function extractMoldAlias(','matcher');
@@ -67,8 +66,10 @@ export function patchDryingTemplate(root){
    'extractColor, extractStamp, extractMoldAlias, extractDryingMold, isDryingChange, productColorStyle,','dashboard import');
   s=once(s,'      productColorStyle,\n      setView,',
    '      productColorStyle,\n      extractDryingMold,\n      isDryingChange,\n      setView,','dashboard setup');
+  s=once(s,'        const bars = annotateScheduleChanges(sched && sched.rows, state.aliasCfg)\n          .map(({ r, types }) => {',
+   '        const bars = annotateScheduleChanges(sched && sched.rows, state.aliasCfg)\n          .map(({ r, types }, idx, arr) => {\n            const prevRow = idx > 0 ? arr[idx - 1].r : null;','dashboard gantt prevRow');
   s=once(s,'              productName: r.product_name,',
-   '              productName: r.product_name,\n              drying: Boolean(isDryingChange(r,a >= ws ? types : [],state.aliasCfg)),','dashboard gantt');
+   '              productName: r.product_name,\n              drying: Boolean(isDryingChange(r,a >= ws ? types : [],state.aliasCfg,prevRow)),','dashboard gantt');
   s=once(s,'<change-tags :types="bar.types" :gantt="true" />{{ bar.productName }}',
    '<change-tags :types="bar.types" :gantt="true" /><span v-if="bar.drying" class="rounded px-1 bg-orange-100 text-orange-900 font-bold">♨ 乾燥</span>{{ bar.productName }}','dashboard gantt badge');
   s=once(s,"                      {{ metricsByMachine[m.machine_no].change.row.mold_name || '—' }}",
@@ -80,12 +81,17 @@ export function patchDryingTemplate(root){
    'extractColor, productColorStyle, extractDryingMold, isDryingChange, annotateScheduleChanges, getAliasConfig,','schedule import');
   s=once(s,'      productColorStyle,\n      dayPills,',
    '      productColorStyle,\n      extractDryingMold,\n      isDryingChange,\n      dayPills,','schedule setup');
+  s=once(s,'      for (const item of annotateScheduleChanges(sched.rows, state.aliasCfg)) {',
+   '      const items = annotateScheduleChanges(sched.rows, state.aliasCfg);\n      for (let idx = 0; idx < items.length; idx++) {\n        const item = items[idx];\n        const prevRow = idx > 0 ? items[idx - 1].r : null;','schedule events prevRow');
   s=once(s,"          mold_name: r.mold_name || '',",
-   "          mold_name: r.mold_name || '',\n          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg)),",'schedule events');
+   "          mold_name: r.mold_name || '',\n          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg,prevRow)),",'schedule events');
 
   // Keep original event-only schedule. A drying alias never creates an event.
+  s=once(s,'      const rows = items.map(({ r, types, prevColor, curColor, prevStamp, curStamp }) => {',
+    '      const rows = items.map(({ r, types, prevColor, curColor, prevStamp, curStamp }, idx) => {\n        const prevRow = idx > 0 ? items[idx - 1].r : null;',
+    'modal prevRow');
   s=once(s,'          cur: r.order_no === m.order_no,',
-    '          cur: r.order_no === m.order_no,\n          drying: Boolean(isDryingChange(r,types,state.aliasCfg)),',
+    '          cur: r.order_no === m.order_no,\n          drying: Boolean(isDryingChange(r,types,state.aliasCfg,prevRow)),',
     'modal gated');
   s=once(s,'                      {{ row.r.mold_name }}',
     '                      {{ row.r.mold_name }} <span v-if="row.drying" class="inline-block px-1.5 rounded border border-orange-400 bg-orange-100 text-orange-900 font-bold">♨ 乾燥</span>',

@@ -39,10 +39,18 @@ function containsColor(value,rule,explicit){
 }
 export function resolveColorRule(row,rules){
  const raw=String(row?.color??'').trim(), product=String(row?.product_name??'')
- // Exact explicit color, then specific aliases in explicit color, then product name.
+ const mats=Array.isArray(row?.material_names)?row.material_names:Array.isArray(row?.material_details)?row.material_details.map(d=>d?.name):[]
+ let matMatch=null
+ for(const m of mats){
+  const s=String(m??'').trim()
+  if(!s)continue
+  matMatch=rules.find(r=>r.token===normalizeColorText(s))||rules.find(r=>containsColor(s,r,true))
+  if(matMatch)break
+ }
+ // Material/masterbatch aliases first, then exact explicit color, then explicit color, then product name.
  // Prefer saved template aliases over the legacy dictionary for an equal token.
  const exact=raw&&rules.find(r=>r.token===normalizeColorText(raw))
- const match=exact||(raw&&rules.find(r=>containsColor(raw,r,true)))||rules.find(r=>containsColor(product,r,false))
+ const match=matMatch||exact||(raw&&rules.find(r=>containsColor(raw,r,true)))||rules.find(r=>containsColor(product,r,false))
  if(match)return {...match,recognized:true}
  const key=normalizeColorText(raw)
  return key?{key,label:raw,alias:raw,recognized:false}:null

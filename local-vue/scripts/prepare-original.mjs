@@ -544,7 +544,7 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
  writeFileSync(commonPath,rewritten+`\nimport {resolveAliasColor as sharedColor} from './mics-color-match.js';
  import {detectScheduleChange as coreDetect,scheduleResolvers as coreResolvers} from './schedule-core.js';
  import {viewScheduleAnnotations} from './schedule-view.js';
- import {dryingAliasLabel as sharedDryingAlias, dryingMaterials as coreDryingMaterials} from './excel-daily-drying.js';
+ import {dryingAliasLabel as sharedDryingAlias, dryingMaterials as coreDryingMaterials, isDryingTransition as coreIsDryingTransition} from './excel-daily-drying.js';
  export function extractColor(row,cfg=null){return sharedColor(row,(cfg||getAliasConfig())?.color||[]);}
  export function detectChangeTypes(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,cfg=null){
   return coreDetect(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,coreResolvers(cfg||getAliasConfig()));

@@ -81,6 +81,17 @@ export function dryingAliasLabel(row,groups=[]){
 
 export const matchesDryingAlias=(row,groups=[])=>Boolean(dryingAliasLabel(row,groups));
 
+const rowNeedsDrying=(row,groups=[])=>Boolean(row&&(dryingMaterials(row).length>0||matchesDryingAlias(row,groups)));
+const dryingMaterialSignature=row=>[...new Set(dryingMaterials(row))].sort().join('|');
+
+export function isDryingTransition({row,prevRow=null,types=[],dryingGroups=[]}={}){
+ if(!row||!Array.isArray(types)||(!types.includes('型替え')&&!types.includes('色替え')))return false;
+ if(!rowNeedsDrying(row,dryingGroups))return false;
+ if(types.includes('色替え'))return true;
+ if(!prevRow||!rowNeedsDrying(prevRow,dryingGroups))return true;
+ return dryingMaterialSignature(row)!==dryingMaterialSignature(prevRow);
+}
+
 export function collectExcelDailyDrying(rows, window, shift, machine, nowMs, live, aliasChanges = new Set(), conditions = DRYING_CONDITIONS) {
  const entries=[],seen=new Set();
  for (const row of rows) {

@@ -1,5 +1,6 @@
 // Display 乾燥 and stamp change tags consistently on node and 区分 rows.
 // Run after existing mold/drying/stamp patches; do not change event detection.
+// One canonical tag set powers node cards, Gantt and 1日・週間の区分 tables.
 import {readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 export function patchEventTags(root){
@@ -7,9 +8,9 @@ export function patchEventTags(root){
  const edit=(name,fn)=>{const file=resolve(root,'js',name),old=readFileSync(file,'utf8'),next=fn(old);if(old===next)throw Error('No tag change '+name);writeFileSync(file,next)};
  edit('common.js',s=>once(s,'export function extractMoldAlias(',
   ['// Visual tags: keep change detection independent of alias decorations.',
-   'export function changeEventTags(row,types,cfg=null){',
+   'export function changeEventTags(row,types,cfg=null,prevRow=null){',
    ' const result=Array.isArray(types)?[...new Set(types)]:[];',
-   " if(isDryingChange(row,result,cfg)&&!result.includes('乾燥'))result.push('乾燥');",
+   " if(isDryingChange(row,result,cfg,prevRow)&&!result.includes('乾燥'))result.push('乾燥');",
    ' return result;',
    '}',''].join('\n')+'export function extractMoldAlias(','shared label helper'));
  edit('components.js',s=>once(s,
@@ -22,13 +23,15 @@ export function patchEventTags(root){
   s=once(s,'      isDryingChange,\n      setView,','      isDryingChange,\n      changeEventTags,\n      setView,','dashboard expose');
   const from=':types="metricsByMachine[m.machine_no].change.types"';
   if(s.split(from).length<3)throw Error('Missing both grid and table node tag groups');
-  s=s.replaceAll(from,':types="changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg)"');
-  s=once(s,':types="modalDetail.c.types"',':types="changeEventTags(modalDetail.c.row,modalDetail.c.types,state.aliasCfg)"','machine detail');
-  s=once(s,'              types: a >= ws ? types : [],','              types: a >= ws ? types : [],\n              displayTypes: changeEventTags(r,a >= ws ? types : [],state.aliasCfg),','Gantt data');
+  s=s.replaceAll(from,':types="changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)"');
+  s=once(s,':types="modalDetail.c.types"',':types="changeEventTags(modalDetail.c.row,modalDetail.c.types,state.aliasCfg,modalDetail.c.prevRow)"','machine detail');
+  s=once(s,'              types: a >= ws ? types : [],','              types: a >= ws ? types : [],\n              displayTypes: changeEventTags(r,a >= ws ? types : [],state.aliasCfg,prevRow),','Gantt data');
   s=once(s,'<change-tags :types="bar.types" :gantt="true" /><span v-if="bar.drying" class="rounded px-1 bg-orange-100 text-orange-900 font-bold">♨ 乾燥</span>{{ bar.productName }}',
     '<change-tags :types="bar.displayTypes" :gantt="true" />{{ bar.productName }}','Gantt badges');
+  s=once(s,'        ? annotateScheduleChanges(sched.rows, state.aliasCfg).map(({ r, types }) => {',
+    '        ? annotateScheduleChanges(sched.rows, state.aliasCfg).map(({ r, types }, idx, arr) => {\n            const prevRow = idx > 0 ? arr[idx - 1].r : null;','machine detail rows prevRow');
   s=once(s,'              types,\n              cur: r.order_no === m.order_no,',
-    '              types,\n              displayTypes: changeEventTags(r,types,state.aliasCfg),\n              cur: r.order_no === m.order_no,','machine detail rows');
+    '              types,\n              displayTypes: changeEventTags(r,types,state.aliasCfg,prevRow),\n              cur: r.order_no === m.order_no,','machine detail rows');
   s=once(s,'<change-tags v-if="row.types.length" :types="row.types" :small="true" />',
     '<change-tags v-if="row.displayTypes.length" :types="row.displayTypes" :small="true" />','detail table badge');
   const redundant=/<span v-if="isDryingChange\(metricsByMachine\[m\.machine_no\]\.change\.row,metricsByMachine\[m\.machine_no\]\.change\.types,state\.aliasCfg\)"[^>]*>♨ 乾燥<\/span>/g;
@@ -40,7 +43,7 @@ export function patchEventTags(root){
     'extractColor, productColorStyle, extractDryingMold, isDryingChange, changeEventTags, annotateScheduleChanges, getAliasConfig,','schedule import');
   s=once(s,'      isDryingChange,\n      dayPills,','      isDryingChange,\n      changeEventTags,\n      dayPills,','schedule expose');
   s=once(s,'          types: item.types,',
-    '          types: item.types,\n          displayTypes: changeEventTags(r,item.types,state.aliasCfg),','event tags');
+    '          types: item.types,\n          displayTypes: changeEventTags(r,item.types,state.aliasCfg,prevRow),','event tags');
   const oldTag='<change-tags :types="ev.types" :small="true" />';
   const n=s.split(oldTag).length-1;if(n<4)throw Error('Expected 区分 badges '+n);
   s=s.replaceAll(oldTag,'<change-tags :types="ev.displayTypes" :small="true" />');
@@ -48,7 +51,7 @@ export function patchEventTags(root){
   if(s.split(extra).length-1!==n)throw Error('Old redundant 乾燥 schedule badge count mismatch');
   s=s.replaceAll(extra,'');
   s=once(s,'          cur: r.order_no === m.order_no,',
-    '          displayTypes: changeEventTags(r,types,state.aliasCfg),\n          cur: r.order_no === m.order_no,','schedule modal row');
+    '          displayTypes: changeEventTags(r,types,state.aliasCfg,prevRow),\n          cur: r.order_no === m.order_no,','schedule modal row');
   s=once(s,'<change-tags v-if="row.types.length" :types="row.types" :small="true" />',
     '<change-tags v-if="row.displayTypes.length" :types="row.displayTypes" :small="true" />','modal badge');
   let count=0;
@@ -56,8 +59,8 @@ export function patchEventTags(root){
   if(count!==1)throw Error('Duplicate old modal drying badge '+count);
   s="import {dryingMaterials as detectDryingResins} from './excel-daily-drying.js';\n"+s;
 
-  s=once(s,'          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg)),',
-`          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg)),
+  s=once(s,'          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg,prevRow)),',
+`          drying: Boolean(isDryingChange(r,item.types,state.aliasCfg,prevRow)),
           dryingResins: detectDryingResins(r),
           materialNames: (Array.isArray(r.material_names) && r.material_names.length ? r.material_names : (Array.isArray(r.material_details) ? r.material_details.map((x) => x?.name).filter(Boolean) : [])),
           dryingMoldLabel: extractDryingMold(r, state.aliasCfg) || '',`,'event drying details');
@@ -111,14 +114,20 @@ export function patchEventTags(root){
                   id="shift-sub-drying"
                   type="button"
                   class="px-3.5 py-1.5 text-sm border-l border-slate-300 cursor-pointer transition-all inline-flex items-center gap-1.5"
-                  :class="state.shiftSubTab === 'drying' ? 'bg-orange-600 text-white font-extrabold' : (todayChronologicalModel.dryingCount > 0 ? 'bg-amber-50 hover:bg-amber-100 text-orange-950 font-extrabold' : 'hover:bg-slate-50 text-slate-600')"
+                  :class="state.shiftSubTab === 'drying'
+                    ? 'bg-orange-600 text-white font-extrabold'
+                    : (todayChronologicalModel.dryingCount > 0
+                      ? 'bg-amber-50 hover:bg-amber-100 text-orange-950 font-extrabold'
+                      : 'hover:bg-slate-50 text-slate-600')"
                   @click="setShiftSub('drying')"
                 >
                   <span>♨ 原材料乾燥</span>
                   <span
                     v-if="todayChronologicalModel.dryingCount > 0"
                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-black tracking-wide shadow-sm animate-pulse"
-                    :class="state.shiftSubTab === 'drying' ? 'bg-white text-orange-700 ring-2 ring-amber-200' : 'bg-red-600 text-white ring-2 ring-amber-300'"
+                    :class="state.shiftSubTab === 'drying'
+                      ? 'bg-white text-orange-700 ring-2 ring-amber-200'
+                      : 'bg-red-600 text-white ring-2 ring-amber-300'"
                   >⚠️ {{ todayChronologicalModel.dryingCount }}件 ({{ todayChronologicalModel.dryingMachineNos.length }}台)</span>
                   <small v-else class="opacity-80 ml-0.5 font-medium">(0件)</small>
                 </button>
@@ -245,5 +254,6 @@ export function patchEventTags(root){
  let css=readFileSync(cssPath,'utf8');
  if(css.includes('.chg.drying'))throw Error('CSS drying tag already exists');
  css+='\n/* Drying tag for actual change events only. */\n.chg.drying, .g-chg.drying { background:#fff7ed;color:#9a3412;border:1px solid #fb923c;font-weight:700;white-space:nowrap; }\n';
+ css+='\n/* Mobile-friendly alias editor inputs & stacked rule cards. */\n@media (max-width: 768px) {\n  #add-rule-form input, #add-rule-form button, #test-product-input { min-height: 44px; font-size: 16px; width: 100%; }\n  #alias-table, #alias-table tbody, #alias-table tr, #alias-table td { display: block; width: 100%; }\n  #alias-table thead { display: none; }\n  #alias-table tbody tr { padding: 12px; margin-bottom: 10px; border: 1px solid #cbd5e1; border-radius: 12px; }\n  #alias-table tbody td { padding: 4px 0; border: none; text-align: left; }\n  #alias-table tbody td input { width: 100%; min-height: 44px; font-size: 16px; padding: 8px 10px; }\n  #alias-table tbody td:nth-child(2)::before { content: "判定名 (標準表示名)"; display: block; font-size: 11px; font-weight: 700; color: #475569; margin-bottom: 3px; }\n  #alias-table tbody td:nth-child(3)::before { content: "認識キーワード (カンマ区切り)"; display: block; font-size: 11px; font-weight: 700; color: #475569; margin-bottom: 3px; }\n  #alias-table tbody td:nth-child(4), #alias-table tbody td:nth-child(5) { display: inline-block; width: auto; margin-right: 12px; margin-top: 6px; }\n  #alias-table tbody td:nth-child(4)::before { content: "DB一致: "; font-size: 12px; color: #64748b; }\n}\n';
  writeFileSync(cssPath,css);
 }

@@ -77,7 +77,7 @@ export function canonicalNextChange(machine,schedule,cfg,now=Date.now()){
  let between=0;
  for(let i=current.i+1;i<items.length;i++){
   const item=items[i],row=item.r;
-  if(item.types.length)return {row,types:[...item.types],type:item.types.join('・'),nextColor:item.curColor,between};
+  if(item.types.length)return {row,prevRow:i>0?items[i-1].r:null,types:[...item.types],type:item.types.join('・'),nextColor:item.curColor,between};
   const start=epoch(row.planned_start_at||row.start_at),end=epoch(row.end_at);
   if(Number.isFinite(start)&&Number.isFinite(end)&&end>start)between+=(end-start)/1000;
  }
