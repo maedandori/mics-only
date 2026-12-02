@@ -73,7 +73,7 @@ jobs:
           $schedule=Get-Content www/vue-v${{ steps.version.outputs.version }}/js/change-schedule-app.js -Raw
           if ($schedule -notmatch 'if \(!item\.types\.length\) continue') { throw 'Original event-only schedule filtering is missing' }
           if ($schedule -match 'if \(!item\.types\.length && !drying\) continue') { throw 'Drying-only non-event rows were reintroduced' }
-          if ($schedule -notmatch 'isDryingChange\(r,item\.types,state\.aliasCfg\)') { throw 'Drying tag is not gated by mold/color events' }
+          if ($schedule -notmatch 'isDryingChange\(r,item\.types,state\.aliasCfg,prevRow\)') { throw 'Drying tag is not gated by mold/color events' }
           $common=Get-Content www/vue-v${{ steps.version.outputs.version }}/js/common.js -Raw
           if (!$common.Contains("types.push('刻印確認')")) { throw 'Stamp confirmation is missing' }
           if (!$common.Contains("if (nextStamp) types.push('刻印確認');")) { throw 'Wrong stamp confirmation: must check the NEXT product only' }
