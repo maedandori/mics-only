@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const settings=readFileSync('src/bin/mics-only-settings.rs','utf8');
 const version=JSON.parse(readFileSync('local-vue/package.json','utf8')).version;
+test('all four core release manifests have matching versions',()=>{
+ for(const path of ['Cargo.toml','settings-tauri/Cargo.toml']){
+  const match=readFileSync(path,'utf8').match(/^version\s*=\s*"([^"]+)"/m);
+  assert.ok(match,path+' version is missing');
+  assert.equal(match[1],version,path+' version mismatch');
+ }
+ assert.equal(JSON.parse(readFileSync('settings-tauri/tauri.conf.json','utf8')).version,version,'Tauri config version mismatch');
+});
+
 const tabs=readFileSync('www/vue-v'+version+'/js/local-horizontal-tabs.js','utf8');
 test('settings labels are Japanese and retain core actions',()=>{
  for(const label of ['予備機を有効にする','データベース調査','端末名','接続テスト・端末登録','別名・状態色を同期','保存して再起動','Windows 起動時に自動起動','全テーブルの先頭10件を保存'])assert.ok(settings.includes(label),label);
