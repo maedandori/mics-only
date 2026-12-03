@@ -636,6 +636,46 @@ fn start_cloud_upload(c:Config,token:String,local:local_web::LocalState)->CloudJ
     jobs
 }
 
+// Schedule cloud writes have their own bounded worker. Never renew the lease
+// here: the main loop remains the single lease authority and SQL reader.
+struct ScheduleJob{lease:Lease,cache:Value,queued_at:std::time::Instant}
+struct ScheduleUploads{
+    tx:std::sync::mpsc::SyncSender<ScheduleJob>,
+    active_epoch:std::sync::Arc<AtomicU64>,
+}
+impl ScheduleUploads{
+    fn set_epoch(&self,epoch:u64){self.active_epoch.store(epoch,Ordering::Release);}
+    fn submit(&self,lease:Lease,cache:Value){
+        let job=ScheduleJob{lease,cache,queued_at:std::time::Instant::now()};
+        match self.tx.try_send(job){
+            Ok(())=>(),
+            Err(std::sync::mpsc::TrySendError::Full(_))=>eprintln!("MICS_SCHEDULE_UPLOAD_BUSY retry_next_read"),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_))=>eprintln!("MICS_SCHEDULE_UPLOAD_WORKER_STOPPED"),
+        }
+    }
+}
+fn start_schedule_upload(c:Config,token:String)->ScheduleUploads{
+    let (tx,rx)=std::sync::mpsc::sync_channel::<ScheduleJob>(1);
+    let active_epoch=std::sync::Arc::new(AtomicU64::new(0));
+    let active=active_epoch.clone();
+    thread::spawn(move||{
+        let mut state=schedule::UploadState::default();
+        while let Ok(job)=rx.recv(){
+            if active.load(Ordering::Acquire)!=job.lease.epoch||!job.lease.valid(&c.agent_id)
+                ||job.queued_at.elapsed()>Duration::from_secs(30){
+                eprintln!("MICS_SCHEDULE_UPLOAD_STALE retry_next_read");
+                continue
+            }
+            match schedule::upload_if_changed(&c,&token,&job.lease,&job.cache,&mut state){
+                Ok(true)=>println!("MICS_SCHEDULE_SYNC_OK"),
+                Ok(false)=>(),
+                Err(e)=>eprintln!("MICS_SCHEDULE_SYNC_FAILED {e}"),
+            }
+        }
+    });
+    ScheduleUploads{tx,active_epoch}
+}
+
 fn run(c: Config) -> Result<(), String> {
     // Always serve the local dashboard, even when standby is disabled or lease denied.
     let local=local_web::LocalState::new(local_web::default_snapshot_path());
@@ -726,7 +766,7 @@ fn run(c: Config) -> Result<(), String> {
     let mut last_mirror:Option<std::time::Instant>=None;
         let mut last_mirror_schedule:Option<std::time::Instant>=None;
     let mut schedule_polled_at:Option<std::time::Instant>=None;
-    let mut schedule_upload_state=schedule::UploadState::default();
+    let schedule_uploads=start_schedule_upload(c.clone(),sync_token.clone());
     let mut materials_polled_at:Option<std::time::Instant>=materials::last_synced_age_secs()
         .filter(|&age|age<86400)
         .and_then(|age|std::time::Instant::now().checked_sub(Duration::from_secs(age)));
@@ -743,6 +783,7 @@ fn run(c: Config) -> Result<(), String> {
         let mut next_data_wait=polling.production_seconds();
         match acquire(&c, &coordinator_token) {
             Ok(Some(lease)) => {
+                schedule_uploads.set_epoch(lease.epoch);
                 local.set_mode("ACTIVE");
                 TEL_MODE.store(1,Ordering::Relaxed);
                 local.set_poll_interval(polling.production_seconds());
@@ -767,7 +808,7 @@ fn run(c: Config) -> Result<(), String> {
                 let read_grant=acquire(&c,&coordinator_token);
                 if !matches!(read_grant,Ok(Some(ref grant)) if grant.epoch==lease.epoch){
                     local.set_mode("STANDBY");local.record_sync("LEASE_LOST");
-                    firebird_conn=None;previous_hash.clear();last_data_poll=None;schedule_polled_at=None;clear_cloud_job(&cloud_jobs);
+                    firebird_conn=None;previous_hash.clear();last_data_poll=None;schedule_polled_at=None;clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                     thread::sleep(Duration::from_secs(lease_wait_seconds()));continue
                 }
                 let read_started=std::time::Instant::now();
@@ -786,7 +827,7 @@ fn run(c: Config) -> Result<(), String> {
                     Ok(mut data) => {
                         if !read_grant.as_ref().ok().and_then(|g|g.as_ref()).is_some_and(|g|g.valid(&c.agent_id)){
                             local.record_sync("LEASE_LOST");
-                            firebird_conn=None;previous_hash.clear();clear_cloud_job(&cloud_jobs);
+                            firebird_conn=None;previous_hash.clear();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                             eprintln!("LEASE_EXPIRED_DURING_READ");
                         } else if data["machines"].as_array().is_none_or(|a| a.is_empty()) {
                             local.record_sync("READ_EMPTY");
@@ -828,11 +869,7 @@ fn run(c: Config) -> Result<(), String> {
                                     // Fenced upload; retain cache and retry on later reads.
                                     match acquire(&c,&coordinator_token) {
                                         Ok(Some(upload_lease)) if upload_lease.epoch==lease.epoch=>{
-                                            match schedule::upload_if_changed(&c,&sync_token,&upload_lease,&cache,&mut schedule_upload_state){
-                                                Ok(true)=>println!("MICS_SCHEDULE_SYNC_OK"),
-                                                Ok(false)=>(),
-                                                Err(e)=>eprintln!("MICS_SCHEDULE_SYNC_FAILED {e}")
-                                            }
+                                            schedule_uploads.submit(upload_lease,cache);
                                         },
                                         _=>eprintln!("MICS_SCHEDULE_LEASE_LOST")
                                     }
@@ -877,7 +914,7 @@ fn run(c: Config) -> Result<(), String> {
                 firebird_conn=None;
                 previous_hash.clear();
                 clear_cloud_job(&cloud_jobs);
-                schedule_upload_state.reset();
+                schedule_uploads.set_epoch(0);
                 schedule_polled_at=None;last_data_poll=None;
                 if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(standby_cfg_sec)).unwrap_or(true){
                     last_mirror=Some(std::time::Instant::now());
@@ -891,7 +928,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_upload_state.reset(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_uploads.set_epoch(0); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));
