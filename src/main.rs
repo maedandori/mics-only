@@ -1103,6 +1103,19 @@ mod tests {
         let l = Lease {granted:true, epoch:1, lease_token:"".into(), expires_at:"2099-01-01T00:00:00Z".into(), retry_after_ms:0};
         assert!(!l.valid("backup"));
     }
+    #[test] fn schedule_worker_queue_is_bounded_and_submission_never_waits_for_network(){
+        let (tx,rx)=std::sync::mpsc::sync_channel::<ScheduleJob>(1);
+        let uploads=ScheduleUploads{tx,active_epoch:std::sync::Arc::new(AtomicU64::new(0))};
+        let lease=Lease{granted:true,epoch:8,lease_token:"a".repeat(32),expires_at:"2099-01-01T00:00:00Z".into(),retry_after_ms:0};
+        uploads.set_epoch(8);
+        uploads.submit(lease.clone(),json!({"rows":[1]}));
+        uploads.submit(lease,json!({"rows":[2]}));
+        let job=rx.try_recv().unwrap();
+        assert_eq!(job.cache["rows"],json!([1]));
+        assert!(rx.try_recv().is_err());
+        uploads.set_epoch(0);
+        assert_ne!(uploads.active_epoch.load(Ordering::Acquire),job.lease.epoch);
+    }
     #[test] fn stopped_realtime_samples_refresh_without_extra_persist_writes(){
         let stopped=json!({"machine_no":5,"status_code":"300","qty_ok":10,"qty_ng":0,"qty_remaining":100});
         let running=json!({"machine_no":6,"status_code":"200","qty_ok":10,"qty_ng":0,"qty_remaining":100});
