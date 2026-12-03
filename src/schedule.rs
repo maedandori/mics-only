@@ -229,7 +229,9 @@ impl UploadState{
 pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&Value,state:&mut UploadState)->Result<bool,String>{
     // Stable daily JST boundary prevents needless writes on each poll.
     let jst=FixedOffset::east_opt(9*3600).expect("JST");
-    let from_owned=Utc::now().with_timezone(&jst).date_naive().and_hms_opt(0,0,0).expect("day start").format("%Y-%m-%d %H:%M:%S").to_string();
+    let sampled_at=cache["schedule_sampled_at"].as_str().ok_or("Missing Firebird schedule sample timestamp")?;
+    let sample_time=chrono::DateTime::parse_from_rfc3339(sampled_at).map_err(|_|"Invalid Firebird schedule sample timestamp")?;
+    let from_owned=sample_time.with_timezone(&jst).date_naive().and_hms_opt(0,0,0).expect("day start").format("%Y-%m-%d %H:%M:%S").to_string();
     let from=from_owned.as_str();
     let to=chrono::NaiveDateTime::parse_from_str(from,"%Y-%m-%d %H:%M:%S")
         .map_err(|e|e.to_string())?+chrono::Duration::days(14);
@@ -247,7 +249,6 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
     let digest=format!("{:x}",Sha256::digest(&bytes));
     let ack=local_path().with_file_name("schedule-last-ack.sha256");
     if !grant.valid(&c.agent_id){return Err("Lease expired before schedule upload".into())}
-    let sampled_at=cache["schedule_sampled_at"].as_str().ok_or("Missing Firebird schedule sample timestamp")?;
     let Some(revision)=state.revision(grant.epoch,&digest,sampled_at) else{return Ok(false)};
     payload["schedule_sampled_at"]=json!(revision);
     // A changed schedule uses its own HTTPS request so a slow database ACK
