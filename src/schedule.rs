@@ -212,7 +212,8 @@ impl UploadState{
         if self.epoch!=Some(epoch){
             self.reset();self.epoch=Some(epoch);
         }
-        if self.acknowledged.as_deref()==Some(digest){return None}
+        // A failed changed upload may have been committed remotely despite the error.
+        if self.pending.is_none()&&self.acknowledged.as_deref()==Some(digest){return None}
         if let Some((old,revision))=&self.pending{
             if old==digest{return Some(revision.clone())}
         }
@@ -304,6 +305,7 @@ mod revision_tests{
   state.acknowledge("A".into());
   assert_eq!(state.revision(8,"A","later"),None);
   assert_eq!(state.revision(8,"B","changed").as_deref(),Some("changed"));
+  assert_eq!(state.revision(8,"A","reverted").as_deref(),Some("reverted"));
   assert_eq!(state.revision(9,"A","new-lease").as_deref(),Some("new-lease"));
   state.acknowledge("A".into());
   state.reset();
