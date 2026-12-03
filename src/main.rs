@@ -454,6 +454,9 @@ fn realtime_changed_machines(machines: &[Value], previous: &BTreeMap<i32, CloudM
                     || m["qty_ng"].as_i64().unwrap_or(0).max(0) != base.qty_ng
                     || m["qty_remaining"].as_i64().unwrap_or(0).max(0) != base.qty_remaining
                     || m["cycle_seconds"].as_f64().filter(|c| c.is_finite() && *c > 0.0) != base.cycle_seconds
+                    // A stopped machine needs fresh source evidence before the
+                    // server may qualify a 30-second alert. No extra SQL poll.
+                    || (base.status_code=="300" && now_ms.saturating_sub(base.sampled_at_ms)>=10_000)
             }
             None => true,
         };
@@ -723,6 +726,7 @@ fn run(c: Config) -> Result<(), String> {
     let mut last_mirror:Option<std::time::Instant>=None;
         let mut last_mirror_schedule:Option<std::time::Instant>=None;
     let mut schedule_polled_at:Option<std::time::Instant>=None;
+    let mut schedule_upload_state=schedule::UploadState::default();
     let mut materials_polled_at:Option<std::time::Instant>=materials::last_synced_age_secs()
         .filter(|&age|age<86400)
         .and_then(|age|std::time::Instant::now().checked_sub(Duration::from_secs(age)));
@@ -824,7 +828,7 @@ fn run(c: Config) -> Result<(), String> {
                                     // Fenced upload; retain cache and retry on later reads.
                                     match acquire(&c,&coordinator_token) {
                                         Ok(Some(upload_lease)) if upload_lease.epoch==lease.epoch=>{
-                                            match schedule::upload_if_changed(&c,&sync_token,&upload_lease,&cache){
+                                            match schedule::upload_if_changed(&c,&sync_token,&upload_lease,&cache,&mut schedule_upload_state){
                                                 Ok(true)=>println!("MICS_SCHEDULE_SYNC_OK"),
                                                 Ok(false)=>(),
                                                 Err(e)=>eprintln!("MICS_SCHEDULE_SYNC_FAILED {e}")
@@ -873,6 +877,7 @@ fn run(c: Config) -> Result<(), String> {
                 firebird_conn=None;
                 previous_hash.clear();
                 clear_cloud_job(&cloud_jobs);
+                schedule_upload_state.reset();
                 schedule_polled_at=None;last_data_poll=None;
                 if last_mirror.map(|t|t.elapsed()>=Duration::from_secs(standby_cfg_sec)).unwrap_or(true){
                     last_mirror=Some(std::time::Instant::now());
@@ -886,7 +891,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_upload_state.reset(); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));
@@ -1060,6 +1065,17 @@ mod tests {
     #[test] fn empty_lease_is_not_valid() {
         let l = Lease {granted:true, epoch:1, lease_token:"".into(), expires_at:"2099-01-01T00:00:00Z".into(), retry_after_ms:0};
         assert!(!l.valid("backup"));
+    }
+    #[test] fn stopped_realtime_samples_refresh_without_extra_persist_writes(){
+        let stopped=json!({"machine_no":5,"status_code":"300","qty_ok":10,"qty_ng":0,"qty_remaining":100});
+        let running=json!({"machine_no":6,"status_code":"200","qty_ok":10,"qty_ng":0,"qty_remaining":100});
+        let rows=vec![stopped,running];
+        let baseline=realtime_changed_machines(&rows,&BTreeMap::new(),100_000).into_iter().map(|(no,b,_)|(no,b)).collect();
+        assert!(realtime_changed_machines(&rows,&baseline,105_000).is_empty());
+        let refresh=realtime_changed_machines(&rows,&baseline,110_000);
+        assert_eq!(refresh.len(),1);
+        assert_eq!(refresh[0].0,5);
+        assert!(changed_cloud_machines(&rows,&baseline,110_000).is_empty());
     }
     #[test] fn critical_change_detection_filters_shot_counter_noise() {
         let m1 = json!({
