@@ -61,6 +61,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
+          retention-days: 1
           name: MICS-Web
           path: MICS-Web.zip
           if-no-files-found: error
