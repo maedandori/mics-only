@@ -92,8 +92,8 @@ jobs:
           if (!$schedule.Contains("fetch('/api/json-versions'")) { throw 'Local JSON version watchdog missing from schedule' }
           if (!$dashboard.Contains('queueMicrotask(()=>void load())')) { throw 'Busy dashboard must replay missed updates' }
           if (!$schedule.Contains("new EventSource('/api/live')")) { throw 'Schedule live JSON stream missing' }
-          if (!$schedule.Contains('displayTypes: changeEventTags(r,item.types,state.aliasCfg)')) { throw '乾燥 and 刻印 tags missing from schedule 区分' }
-          if (!$dashboard.Contains('changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg)')) { throw 'Machine node change tags missing' }
+          if (!$schedule.Contains('displayTypes: changeEventTags(r,item.types,state.aliasCfg,prevRow)')) { throw '乾燥 and 刻印 tags missing from schedule 区分' }
+          if (!$dashboard.Contains('changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)')) { throw 'Machine node change tags missing' }
           if (!$schedule.Contains('ev.displayTypes')) { throw 'Schedule table is not using unified event tags' }
           if (!$dashboard.Contains('refreshLocalSchedule')) { throw 'Dashboard must refresh changed schedule JSON' }
           if (!$dashboard.Contains('mics-next-compact') -or !$dashboard.Contains('次の金型')) { throw 'Machine node missing compact next-change panel' }
