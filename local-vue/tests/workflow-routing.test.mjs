@@ -53,3 +53,15 @@ test('Web CI validates Web and Windows-workflow PRs; only version bump publishes
  assert.match(web,/node --test local-vue\/tests\/\*\.test\.mjs/);
  assert.match(web,/Package independently versioned UI/);
 });
+
+test('Windows and Local Web package directly to Releases without Actions artifacts',()=>{
+ for(const workflow of [windows,web]){
+  assert.doesNotMatch(workflow,/actions\/(?:upload|download)-artifact@/);
+  assert.match(workflow,/uses: softprops\/action-gh-release@v2/);
+  assert.match(workflow,/fail_on_unmatched_files: true/);
+ }
+ assert.match(windows,/dist\/MICS-Only-Launcher-Windows\.zip/);
+ assert.match(windows,/dist\/MICS-Core-Windows\.zip/);
+ assert.match(web,/files: MICS-Web\.zip/);
+ assert.match(web,/make_latest: false/);
+});

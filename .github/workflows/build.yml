@@ -178,15 +178,6 @@ jobs:
             if (!$updaterText.Contains($required)) { throw "Missing bridge safety contract: $required" }
           }
 
-      - name: Upload optional portable artifact
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: MICS-Only-Launcher-and-Core
-          path: |
-            dist/MICS-Only-Launcher-Windows.zip
-            dist/MICS-Core-Windows.zip
-          if-no-files-found: error
       - name: Check if release tag already exists
         id: check_tag
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
