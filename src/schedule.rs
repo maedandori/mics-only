@@ -250,12 +250,10 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
     let sampled_at=cache["schedule_sampled_at"].as_str().ok_or("Missing Firebird schedule sample timestamp")?;
     let Some(revision)=state.revision(grant.epoch,&digest,sampled_at) else{return Ok(false)};
     payload["schedule_sampled_at"]=json!(revision);
-    if let Some(result)=super::cloud_socket::call("schedule",&payload,Some(grant)){
-        if result?["ok"]!=true{return Err("Socket schedule not acknowledged".into())}
-        state.acknowledge(digest.clone());
-        fs::write(ack,digest).map_err(|e|e.to_string())?;
-        return Ok(true)
-    }
+    // A changed schedule uses its own HTTPS request so a slow database ACK
+    // cannot block lease renewal and live machine frames on the single socket.
+    // The server serializes both transports through the same coordinator.
+    // Never send a second transport copy of an uncertain request.
     let endpoint=format!("{}/schedule",c.coordinator_url.trim_end_matches('/'));
     let response=super::traffic::http("schedule",true,||super::client().post(&endpoint)
         .set("Authorization",&format!("Bearer {token}"))
