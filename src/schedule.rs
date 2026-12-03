@@ -2,7 +2,7 @@
 use rsfbclient::prelude::*;
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,fs,path::PathBuf};
-use chrono::{Datelike,FixedOffset,Utc};
+use chrono::{Datelike,FixedOffset,SecondsFormat,Utc};
 use sha2::{Digest,Sha256};
 const MACHINES:[i32;14]=[5,6,7,8,10,11,12,13,14,15,16,17,18,19];
 fn window()->(String,String,String){
@@ -162,6 +162,7 @@ pub fn local_path()->PathBuf {
 }
 pub fn collect(c:&super::Config,password:&str)->Result<Value,String>{
     let (from,_to,local_end)=window();
+    let sampled_at=Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true);
     let rows=read(&c.host,c.port,&c.database,&c.user,password,&from,&local_end)?;
     if rows.is_empty(){return Err("Schedule returned no rows; keeping previous local cache".into())}
     let cache=json!({"from":from,"to":local_end,"rows":rows});
@@ -173,7 +174,9 @@ pub fn collect(c:&super::Config,password:&str)->Result<Value,String>{
         if let Err(e)=super::change_schedule::sync_default(){
             eprintln!("LOCAL_CHANGE_SCHEDULE_FAILED {e}");
         }
-        return Ok(cache)
+        let mut collected=cache;
+        collected["schedule_sampled_at"]=json!(sampled_at);
+        return Ok(collected)
     }
     let tmp=path.with_extension("json.tmp");
     fs::write(&tmp,&bytes).map_err(|e|e.to_string())?;
@@ -189,10 +192,40 @@ pub fn collect(c:&super::Config,password:&str)->Result<Value,String>{
     if let Err(e)=super::change_schedule::sync_default(){
         eprintln!("LOCAL_CHANGE_SCHEDULE_FAILED {e}");
     }
-    Ok(cache)
+    let mut collected=cache;
+    collected["schedule_sampled_at"]=json!(sampled_at);
+    Ok(collected)
 }
 
-pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&Value)->Result<bool,String>{
+// Do not trust a disk acknowledgement from another lease or previous process.
+// Only the content digest drives change detection; the first sampled timestamp
+// is kept stable while retrying the same content under the same lease.
+#[derive(Default)]
+pub struct UploadState{
+    epoch:Option<u64>,
+    acknowledged:Option<String>,
+    pending:Option<(String,String)>,
+}
+impl UploadState{
+    pub fn reset(&mut self){*self=Self::default();}
+    fn revision(&mut self,epoch:u64,digest:&str,sampled_at:&str)->Option<String>{
+        if self.epoch!=Some(epoch){
+            self.reset();self.epoch=Some(epoch);
+        }
+        if self.acknowledged.as_deref()==Some(digest){return None}
+        if let Some((old,revision))=&self.pending{
+            if old==digest{return Some(revision.clone())}
+        }
+        self.pending=Some((digest.to_owned(),sampled_at.to_owned()));
+        Some(sampled_at.to_owned())
+    }
+    fn acknowledge(&mut self,digest:String){
+        self.acknowledged=Some(digest);
+        self.pending=None;
+    }
+}
+
+pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&Value,state:&mut UploadState)->Result<bool,String>{
     // Stable daily JST boundary prevents needless writes on each poll.
     let jst=FixedOffset::east_opt(9*3600).expect("JST");
     let from_owned=Utc::now().with_timezone(&jst).date_naive().and_hms_opt(0,0,0).expect("day start").format("%Y-%m-%d %H:%M:%S").to_string();
@@ -207,15 +240,18 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
             start<to.as_str()&&end>=from
         }).cloned().collect::<Vec<Value>>();
     if rows.is_empty()||rows.len()>3000{return Err("Invalid 14-day backup schedule snapshot".into())}
-    let payload=json!({"source":"mics-print-schedule","window_start":from,"window_end":to,
+    let mut payload=json!({"source":"mics-print-schedule","window_start":from,"window_end":to,
         "machines":MACHINES,"rows":rows});
     let bytes=serde_json::to_vec(&payload).map_err(|e|e.to_string())?;
     let digest=format!("{:x}",Sha256::digest(&bytes));
     let ack=local_path().with_file_name("schedule-last-ack.sha256");
-    if fs::read_to_string(&ack).ok().as_deref()==Some(digest.as_str()){return Ok(false)}
     if !grant.valid(&c.agent_id){return Err("Lease expired before schedule upload".into())}
+    let sampled_at=cache["schedule_sampled_at"].as_str().ok_or("Missing Firebird schedule sample timestamp")?;
+    let Some(revision)=state.revision(grant.epoch,&digest,sampled_at) else{return Ok(false)};
+    payload["schedule_sampled_at"]=json!(revision);
     if let Some(result)=super::cloud_socket::call("schedule",&payload,Some(grant)){
         if result?["ok"]!=true{return Err("Socket schedule not acknowledged".into())}
+        state.acknowledge(digest.clone());
         fs::write(ack,digest).map_err(|e|e.to_string())?;
         return Ok(true)
     }
@@ -228,6 +264,7 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
         .send_json(payload)).map_err(|e|format!("SCHEDULE_UPLOAD_FAILED {e}"))?;
     let result:Value=response.into_json().map_err(|e|e.to_string())?;
     if result["ok"]!=true{return Err("Schedule sync not acknowledged".into())}
+    state.acknowledge(digest.clone());
     fs::write(ack,digest).map_err(|e|e.to_string())?;
     Ok(true)
 }
@@ -254,5 +291,22 @@ mod planned_quantity_tests{
   assert!(!expr.contains("FROM MORDER"));
   assert!(!expr.contains("CALCQTYMREMAIN"));
   assert!(expr.contains("W.QTYPLAN"));
+ }
+}
+
+#[cfg(test)]
+mod revision_tests{
+ use super::*;
+ #[test] fn stable_revision_for_retries_and_new_lease_resends(){
+  let mut state=UploadState::default();
+  assert_eq!(state.revision(8,"A","first").as_deref(),Some("first"));
+  assert_eq!(state.revision(8,"A","later").as_deref(),Some("first"));
+  state.acknowledge("A".into());
+  assert_eq!(state.revision(8,"A","later"),None);
+  assert_eq!(state.revision(8,"B","changed").as_deref(),Some("changed"));
+  assert_eq!(state.revision(9,"A","new-lease").as_deref(),Some("new-lease"));
+  state.acknowledge("A".into());
+  state.reset();
+  assert_eq!(state.revision(9,"A","restart").as_deref(),Some("restart"));
  }
 }
