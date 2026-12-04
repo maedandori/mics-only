@@ -1,0 +1,66 @@
+name: Test Local Build Runner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 10
+
+    steps:
+      - name: Check computer
+        shell: powershell
+        run: |
+          hostname
+          whoami
+          Get-PSDrive C
+
+      - name: Check Git
+        run: git --version
+
+      - name: Check Rust
+        run: rustc --version
+
+      - name: Check Cargo
+        run: cargo --version
+
+      - name: Check Node.js
+        run: node --version
+
+      - name: Check npm
+        run: npm.cmd --version
+
+      - name: Check Visual Studio Build Tools
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) {
+            throw "Visual Studio Build Tools not found"
+          }
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) {
+            throw "C++ Build Tools not found"
+          }
+          Write-Host $vs
+
+      - name: Test Rust compilation
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "rust-test-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Force $dir
+          Set-Location $dir
+          try {
+            'fn main() { println!("Build OK"); }' | Set-Content main.rs
+            rustc main.rs -o test.exe
+            if ($LASTEXITCODE -ne 0) {
+              throw "Rust build failed"
+            }
+            .\test.exe
+          } finally {
+            Set-Location $env:RUNNER_TEMP
+            Remove-Item $dir -Recurse -Force
+          }
