@@ -43,6 +43,13 @@ jobs:
           node scripts/verify-pastel-browser.mjs
       - name: Run regression tests from repository root
         run: node --test local-vue/tests/*.test.mjs
+      - name: Validate unsigned Web package (local only)
+        run: |
+          v="$(cat local-vue/web-release-version.txt)"
+          node local-vue/scripts/package-web.mjs "$v"
+          (cd web-package && zip -qr ../MICS-Web.zip .)
+          unzip -t MICS-Web.zip
+          unzip -p MICS-Web.zip web-manifest.json
 
   web:
     # Playwright 1.56.1 requires a supported runner; ubuntu-latest is now 26.04.
