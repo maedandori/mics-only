@@ -120,3 +120,23 @@ export function applyRepeatedChangeTimes(items){
   return {...item,[prop]:{...row,planned_start_at:planned,start_at,forecast_source:'repeat_change'}};
  });
 }
+
+// Projected rows must remain in original plan order and keep planned_start_at
+// on the cycle anchor. Offsets reset after the running order changes.
+export function projectPendingChangeTimes(items){
+ const pendingStart=items.findIndex(item=>(item.row||item.r)?.forecast_source==='cycle');
+ if(pendingStart<0)return applyRepeatedChangeTimes(items);
+ const anchor=items[pendingStart].row||items[pendingStart].r;
+ const delta=scheduleEpoch(anchor.start_at)-scheduleEpoch(anchor.planned_start_at);
+ const pending=applyRepeatedChangeTimes(items.slice(pendingStart));
+ return [...items.slice(0,pendingStart),...pending.map((item,i)=>{
+  if(i===0||!Number.isFinite(delta)||delta===0)return item;
+  const prop=item.r?'r':'row',row=item[prop];
+  if(!row)return item;
+  const at=scheduleEpoch(row.start_at),planned=row.planned_start_at||row.start_at;
+  if(!Number.isFinite(at))return item;
+  const date=new Date(at+delta+9*3600000);
+  if(!Number.isFinite(date.getTime()))return item;
+  return {...item,[prop]:{...row,planned_start_at:planned,start_at:date.toISOString().slice(0,19).replace('T',' '),forecast_source:'node_anchor'}};
+ })];
+}
