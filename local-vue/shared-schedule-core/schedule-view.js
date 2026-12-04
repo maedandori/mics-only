@@ -1,5 +1,5 @@
 // Pure snapshot presentation adapter. No network, timers or database access.
-import {annotateSchedule,scheduleResolvers,normalizeMold,applyRepeatedChangeTimes} from './schedule-core.js';
+import {annotateSchedule,scheduleResolvers,normalizeMold,applyRepeatedChangeTimes,projectPendingChangeTimes} from './schedule-core.js';
 import {normalizeColorText,COLOR_RESOLVER_VERSION} from './mics-color-match.js';
 const text=v=>String(v??'').trim();
 const stamp=v=>text(v).replace('T',' ').slice(0,19);
@@ -58,9 +58,10 @@ export function cachedScheduleAnnotations(rows,cfg){
  const items=ordered.map(r=>{const item=validCore(r,key,ordered.length);return item?{...item,types:[...item.types],r}:null;});
  return items.length&&items.every(Boolean)?items:null;
 }
-export function viewScheduleAnnotations(rows,cfg,resolvers=scheduleResolvers(cfg)){
+export function viewScheduleAnnotations(rows,cfg,resolvers=scheduleResolvers(cfg),livePlan=false){
  const ordered=productionOrder(rows);
- return applyRepeatedChangeTimes(cachedScheduleAnnotations(ordered,cfg)||annotateSchedule(ordered,resolvers));
+ const items=cachedScheduleAnnotations(ordered,cfg)||annotateSchedule(ordered,resolvers);
+ return livePlan?projectPendingChangeTimes(items):applyRepeatedChangeTimes(items);
 }
 const eq=(a,b)=>normalizeColorText(a)===normalizeColorText(b);
 export function cachedChangeTypes(prevMold,prevColor,row,prevStamp,prevAlias,cfg){
