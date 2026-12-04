@@ -20,6 +20,18 @@ jobs:
           hostname
           rustc --version
           cargo --version
+      - name: Prepare local web and embedded alias data
+        working-directory: local-vue
+        shell: powershell
+        run: |
+          node --version
+          npm.cmd --version
+          npm.cmd install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+          npm.cmd run build
+          if ($LASTEXITCODE -ne 0) { throw "Local web build failed" }
+          if (!(Test-Path 'original/data/change-aliases.json')) { throw "Embedded alias JSON missing" }
+          Get-Content 'original/data/change-aliases.json' -Raw | ConvertFrom-Json | Out-Null
       - name: Compile all Rust binaries
         shell: powershell
         run: cargo build --release --bins
