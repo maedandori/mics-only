@@ -46,7 +46,7 @@ test('offline change view assigns repeated mold +60m and color +30m',()=>{
  const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
  const make=(seq,mold_no,color,start_at)=>({sequence:String(seq),order_no:'O'+seq,mold_no,color,start_at:'2026-12-01 '+start_at+':00',product_name:'product'});
  const rows=[make(1,'M1','white','08:00'),make(2,'M2','white','09:00'),make(3,'M3','white','12:00'),make(4,'M3','black','13:00'),make(5,'M3','white','15:00'),make(6,'M4','white','16:00')];
- assert.deepEqual(common.annotateScheduleChanges(rows,cfg).filter(x=>x.types.length).map(x=>x.r.start_at.slice(11,16)),['09:00','13:00','13:00','15:30','18:00']);
+ assert.deepEqual(common.annotateScheduleChanges(rows,cfg).filter(x=>x.types.length).map(x=>x.r.start_at.slice(11,16)),['09:00','13:00','13:00','15:30','16:00']);
  assert.equal(rows[2].start_at,'2026-12-01 12:00:00');
 });
 
@@ -67,7 +67,7 @@ test('offline machine 19 live pending shift uses shared node anchor and excludes
  const now=Date.parse(day+'T08:30:00+09:00');
  const live={machine_no:19,order_no:'M19-1',mold_no:'M1',status_code:'200',qty_remaining:70,cycle_seconds:60,pick_qty:1,sampled_at:new Date(now).toISOString()};
  const times=rows=>common.annotateLiveScheduleChanges(rows,cfg).map(x=>x.r.start_at.slice(11,16));
- assert.deepEqual(times(projectMicsSchedule(live,{rows:raw},now).rows),['08:00','09:40','16:50','18:30','20:10']);
+ assert.deepEqual(times(projectMicsSchedule(live,{rows:raw},now).rows),['08:00','09:40','16:50','18:30','19:10']);
  const after=Date.parse(day+'T10:00:00+09:00');
  assert.deepEqual(times(projectMicsSchedule({...live,order_no:'M19-2',mold_no:'M2',qty_remaining:360,sampled_at:new Date(after).toISOString()},{rows:raw},after).rows),['08:00','09:00','16:00','17:40','18:20']);
  assert.deepEqual(times(raw),common.annotateScheduleChanges(raw,cfg).map(x=>x.r.start_at.slice(11,16)));
@@ -77,3 +77,12 @@ test('offline machine 19 live pending shift uses shared node anchor and excludes
  assert.match(collector,/now-sampled<=120000/);
  assert.doesNotMatch(readFileSync(root+'dashboard-app.js','utf8'),/annotateLiveScheduleChanges/);
 })
+
+test('packaged offline core resets offsets after an opposite setup kind',async()=>{
+ const {applyRepeatedChangeTimes}=await import(pathToFileURL(resolve(root,'schedule-core.js')).href);
+ const make=(time,kind)=>({types:[kind],r:{machine_no:19,start_at:'2026-12-01 '+time+':00'}});
+ const rows=[make('08:00','型替え'),make('10:00','型替え'),make('12:00','色替え'),make('14:00','型替え')];
+ const actual=applyRepeatedChangeTimes(rows);
+ assert.deepEqual(actual.map(x=>x.r.start_at.slice(11,16)),['08:00','11:00','12:00','14:00']);
+ assert.deepEqual(applyRepeatedChangeTimes(actual),actual);
+});

@@ -65,3 +65,11 @@ test('Windows and Local Web package directly to Releases without Actions artifac
  assert.match(web,/files: MICS-Web\.zip/);
  assert.match(web,/make_latest: false/);
 });
+
+test('PR validates the local web package without write permissions or publication',()=>{
+ const pr=web.slice(web.indexOf('  pr_verify:'),web.indexOf('\n  web:'));
+ assert.match(pr,/contents: read/);
+ assert.match(pr,/node local-vue\/scripts\/package-web\.mjs/);
+ assert.match(pr,/unzip -t MICS-Web\.zip/);
+ assert.doesNotMatch(pr,/contents: write|action-gh-release|secrets\./);
+});
