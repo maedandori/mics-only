@@ -22,4 +22,4 @@ jobs:
           cargo --version
       - name: Compile all Rust binaries
         shell: powershell
-        run: cargo build --release --locked --bins
+        run: cargo build --release --bins
