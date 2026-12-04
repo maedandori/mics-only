@@ -1,0 +1,25 @@
+name: Test HONSYA163 build
+on:
+  push:
+    branches: [test/honsya163-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify build host
+        shell: powershell
+        run: |
+          if ($env:RUNNER_NAME -ne 'HONSYA163') { throw "Unexpected runner" }
+          hostname
+          rustc --version
+          cargo --version
+      - name: Compile all Rust binaries
+        shell: powershell
+        run: cargo build --release --locked --bins
