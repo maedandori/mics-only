@@ -1,6 +1,6 @@
 // Pure snapshot presentation adapter. No network, timers or database access.
 import {annotateSchedule,scheduleResolvers,normalizeMold,applyRepeatedChangeTimes} from './schedule-core.js';
-import {normalizeColorText} from './mics-color-match.js';
+import {normalizeColorText,COLOR_RESOLVER_VERSION} from './mics-color-match.js';
 const text=v=>String(v??'').trim();
 const stamp=v=>text(v).replace('T',' ').slice(0,19);
 const planned=r=>stamp(r?.planned_start_at||r?.start_at);
@@ -16,7 +16,7 @@ export function aliasViewKey(cfg={}){
   const aliases=Array.isArray(g?.aliases)?g.aliases:text(g?.aliases).split(/[,、\n]/);
   return [canonical,[...new Set([canonical,...aliases.map(text)].filter(Boolean))].sort()];
  }).filter(g=>g[0]));
- const raw=JSON.stringify(groups);
+ const raw=JSON.stringify([COLOR_RESOLVER_VERSION,groups]);
  let h=14695981039346656037n;
  for(let i=0;i<raw.length;i++)h=BigInt.asUintN(64,(h^BigInt(raw.charCodeAt(i)))*1099511628211n);
  return h.toString(16).padStart(16,'0');

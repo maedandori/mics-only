@@ -1,4 +1,6 @@
 // Shared color matching for the MICS web UI and Worker. No database writes.
+// Bump whenever resolver semantics change to invalidate persisted classifications.
+export const COLOR_RESOLVER_VERSION=3;
 export const normalizeColorText=value=>String(value??'').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\s+/g,'').toUpperCase()
 const asciiWord=/^[A-Z0-9][A-Z0-9-]*$/
 const compiledColorRulesCache=new WeakMap()
@@ -47,10 +49,11 @@ export function resolveColorRule(row,rules){
   matMatch=rules.find(r=>r.token===normalizeColorText(s))||rules.find(r=>containsColor(s,r,true))
   if(matMatch)break
  }
- // Material/masterbatch aliases first, then exact explicit color, then explicit color, then product name.
- // Prefer saved template aliases over the legacy dictionary for an equal token.
+ // Recognized explicit color and product color take precedence over resin aliases.
+ // Base resin can be shared by black (with masterbatch) and clear (without it).
+ // Unrecognized explicit values retain the existing product/material fallback.
  const exact=raw&&rules.find(r=>r.token===normalizeColorText(raw))
- const match=matMatch||exact||(raw&&rules.find(r=>containsColor(raw,r,true)))||rules.find(r=>containsColor(product,r,false))
+ const match=exact||(raw&&rules.find(r=>containsColor(raw,r,true)))||rules.find(r=>containsColor(product,r,false))||matMatch
  if(match)return {...match,recognized:true}
  const key=normalizeColorText(raw)
  return key?{key,label:raw,alias:raw,recognized:false}:null
