@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildColorRules,resolveColorRule,COLOR_RESOLVER_VERSION} from '../shared-schedule-core/mics-color-match.js';
 import {annotateSchedule,scheduleResolvers} from '../shared-schedule-core/schedule-core.js';
+import {projectMicsSchedule} from '../shared-schedule-core/mics-time-reference.js';
 import {attachScheduleView,makeScheduleView,canonicalNextChange,viewScheduleAnnotations,cachedScheduleAnnotations} from '../shared-schedule-core/schedule-view.js';
 
 // MC-002: shared base resin must not mask product color, online/offline parity.
@@ -32,4 +33,17 @@ test('machines 12 and 16 detect color transitions despite shared resin alias',()
  assert.equal(resolveColorRule({color:'不明',product_name:'容器 ｸﾘｱ',material_names:['PS TH-21']},rules).label,'クリア');
  assert.equal(resolveColorRule({product_name:'容器',material_names:['TH-Bk']},rules).label,'ブラック');
  assert.equal(resolveColorRule({product_name:'容器'},rules),null);
+});
+
+test('machine 19 offline package shares pending ETA offsets with online and Excel',()=>{
+ const day='2026-12-04';
+ const conf={color:['white','black'].map(v=>({canonical:v,aliases:[v]})),stamp:[],mold:[]};
+ const make=(i,time,mold,color)=>({machine_no:19,sequence:i,order_no:'M19-'+i,mold_no:mold,product_name:color,color,start_at:day+' '+time+':00'});
+ const raw=[make(1,'08:00','M1','white'),make(2,'09:00','M2','black'),make(3,'16:10','M2','white'),make(4,'17:20','M2','black'),make(5,'18:30','M3','black')];
+ const now=Date.parse(day+'T08:30:00+09:00');
+ const live={machine_no:19,order_no:'M19-1',mold_no:'M1',status_code:'200',qty_remaining:70,cycle_seconds:60,pick_qty:1,sampled_at:new Date(now).toISOString()};
+ const times=rows=>rows.map(item=>item.r.start_at.slice(11,16));
+ assert.deepEqual(times(viewScheduleAnnotations(projectMicsSchedule(live,{rows:raw},now).rows,conf,undefined,true)),['08:00','09:40','16:50','18:30','20:10']);
+ assert.deepEqual(times(viewScheduleAnnotations(raw,conf,undefined,true)),['08:00','09:00','16:10','17:50','19:30']);
+ assert.equal(raw[1].start_at,day+' 09:00:00');
 });
