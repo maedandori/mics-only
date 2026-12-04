@@ -20,8 +20,33 @@ concurrency:
   group: mics-local-web-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  pr_verify:
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and test web only
+        working-directory: local-vue
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+      - name: Verify actual native card in Chromium
+        working-directory: local-vue
+        run: |
+          npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1
+          npx playwright install --with-deps chromium
+          node scripts/verify-pastel-browser.mjs
+      - name: Run regression tests from repository root
+        run: node --test local-vue/tests/*.test.mjs
+
   web:
     # Playwright 1.56.1 requires a supported runner; ubuntu-latest is now 26.04.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
