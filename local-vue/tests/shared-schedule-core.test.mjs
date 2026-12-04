@@ -56,3 +56,24 @@ test('offline machine 19 second mold change offsets its own planned 18:30 to 19:
  assert.deepEqual(common.annotateScheduleChanges(rows,cfg).filter(x=>x.types.length).map(x=>x.r.start_at.slice(11,16)),['13:10','19:30']);
  assert.equal(rows[2].start_at,'2026-12-01 18:30:00');
 });
+
+test('offline machine 19 live pending shift uses shared node anchor and excludes completed setup counts',async()=>{
+ const {projectMicsSchedule}=await import(pathToFileURL(resolve(root,'mics-time-reference.js')).href);
+ const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
+ const day='2026-12-04';
+ const make=(i,time,mold_no,color)=>({machine_no:19,sequence:i,order_no:'M19-'+i,mold_no,product_name:color,color,start_at:day+' '+time+':00'});
+ const raw=[make(1,'08:00','M1','white'),make(2,'09:00','M2','black'),make(3,'16:10','M2','white'),make(4,'17:20','M2','black'),make(5,'18:30','M3','black')];
+ const original=JSON.stringify(raw);
+ const now=Date.parse(day+'T08:30:00+09:00');
+ const live={machine_no:19,order_no:'M19-1',mold_no:'M1',status_code:'200',qty_remaining:70,cycle_seconds:60,pick_qty:1,sampled_at:new Date(now).toISOString()};
+ const times=rows=>common.annotateLiveScheduleChanges(rows,cfg).map(x=>x.r.start_at.slice(11,16));
+ assert.deepEqual(times(projectMicsSchedule(live,{rows:raw},now).rows),['08:00','09:40','16:50','18:30','20:10']);
+ const after=Date.parse(day+'T10:00:00+09:00');
+ assert.deepEqual(times(projectMicsSchedule({...live,order_no:'M19-2',mold_no:'M2',qty_remaining:360,sampled_at:new Date(after).toISOString()},{rows:raw},after).rows),['08:00','09:00','16:00','17:40','18:20']);
+ assert.deepEqual(times(raw),common.annotateScheduleChanges(raw,cfg).map(x=>x.r.start_at.slice(11,16)));
+ assert.equal(JSON.stringify(raw),original);
+ const collector=readFileSync(root+'change-schedule-app.js','utf8');
+ assert.match(collector,/annotateLiveScheduleChanges as annotateScheduleChanges/);
+ assert.match(collector,/now-sampled<=120000/);
+ assert.doesNotMatch(readFileSync(root+'dashboard-app.js','utf8'),/annotateLiveScheduleChanges/);
+})
