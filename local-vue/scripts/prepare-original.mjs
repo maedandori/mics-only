@@ -550,6 +550,7 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
   return coreDetect(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,coreResolvers(cfg||getAliasConfig()));
  }
  export function annotateScheduleChanges(rows,cfg=null){return viewScheduleAnnotations(rows,cfg||getAliasConfig());}
+ export function annotateLiveScheduleChanges(rows,cfg=null){return viewScheduleAnnotations(rows,cfg||getAliasConfig(),undefined,true);}
  export function extractDryingMold(row,cfg=null){return sharedDryingAlias(row,(cfg||getAliasConfig()).drying);}
  const aliasRuleCache=new WeakMap();
  export function matchAliasRule(text,rules){
@@ -583,6 +584,9 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
  const access='state.data.schedules';
  if(!source.includes(access))throw Error('Local schedule projection anchor missing');
  source=source.replaceAll(access,'liveForecastSchedules()');
+ const importName='annotateScheduleChanges,';
+ if(source.split(importName).length!==2)throw Error('Local live plan import anchor');
+ source=source.replace(importName,'annotateLiveScheduleChanges as annotateScheduleChanges,');
  const anchor='    function collectMachineEvents(m) {';
  if(source.split(anchor).length!==2)throw Error('Local schedule collector anchor');
  source=source.replace(anchor,`    function liveForecastSchedules() {
