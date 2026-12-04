@@ -550,6 +550,7 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
   return coreDetect(prevMold,prevColor,nextRow,prevStamp,prevMoldAlias,coreResolvers(cfg||getAliasConfig()));
  }
  export function annotateScheduleChanges(rows,cfg=null){return viewScheduleAnnotations(rows,cfg||getAliasConfig());}
+ export function annotateLiveScheduleChanges(rows,cfg=null){return viewScheduleAnnotations(rows,cfg||getAliasConfig(),undefined,true);}
  export function extractDryingMold(row,cfg=null){return sharedDryingAlias(row,(cfg||getAliasConfig()).drying);}
  const aliasRuleCache=new WeakMap();
  export function matchAliasRule(text,rules){
@@ -576,13 +577,16 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
  }
  `);
 
-// Forecast only the immediate next raw order; keep classification in raw production order.
+// Share pending live shift ETA with online and Excel; retain local freshness guard.
 {
  const file=resolve(root,'js/change-schedule-app.js');
  let source=readFileSync(file,'utf8');
  const access='state.data.schedules';
  if(!source.includes(access))throw Error('Local schedule projection anchor missing');
  source=source.replaceAll(access,'liveForecastSchedules()');
+ const liveAnnotationImport='annotateScheduleChanges,';
+ if(source.split(liveAnnotationImport).length!==2)throw Error('Local live annotation import anchor');
+ source=source.replace(liveAnnotationImport,'annotateLiveScheduleChanges as annotateScheduleChanges,');
  const anchor='    function collectMachineEvents(m) {';
  if(source.split(anchor).length!==2)throw Error('Local schedule collector anchor');
  source=source.replace(anchor,`    function liveForecastSchedules() {
