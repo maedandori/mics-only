@@ -2,13 +2,19 @@ name: Build and Test MICS Only Core
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - name: Verify pre-installed Rust toolchain
+      shell: powershell
+      run: |
+        rustc --version
+        if ($LASTEXITCODE -ne 0) { throw 'rustc not found on runner' }
+        cargo --version
+        if ($LASTEXITCODE -ne 0) { throw 'cargo not found on runner' }
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
     - name: Verify Rust, frontend, and release versions match
       id: version
-      shell: pwsh
+      shell: powershell
       run: |
         $cargo = Get-Content Cargo.toml -Raw
         $match = [regex]::Match($cargo, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"')
@@ -18,16 +24,18 @@ runs:
         if ($frontend -ne $version) { throw "Version mismatch: Cargo=$version, frontend=$frontend" }
         Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
     - name: Preflight material calculation and data-source contract
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/material-preflight.test.mjs
     - name: Build original HTML/CSS/JavaScript template (no Vue)
       working-directory: local-vue
-      shell: pwsh
+      shell: powershell
       run: |
-        npm install --no-audit --no-fund
-        npm run build
+        npm.cmd install --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+        npm.cmd run build
+        if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
     - name: Verify original vanilla JS template files
-      shell: pwsh
+      shell: powershell
       run: |
         $v = '${{ steps.version.outputs.version }}'
         if (!(Test-Path "www/vue-v$v/index.html")) { throw 'Vue index missing' }
@@ -75,28 +83,28 @@ runs:
         $compiled=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw
         if ($compiled.Contains("from 'vue'")) { throw 'Vue runtime reference remained' }
     - name: Test local next-change detection (JSON only)
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/next-change.test.mjs
     - name: Test local JSON SSE and refresh watchdog wiring
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/json-live-watchdog.test.mjs
     - name: Test offline 7-day change schedule wiring
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/weekly-7day-offline.test.mjs
     - name: Test Japanese interface labels
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/japanese-ui.test.mjs local-vue/tests/shared-schedule-core.test.mjs local-vue/tests/workflow-routing.test.mjs
     - name: Test Rust
-      shell: pwsh
+      shell: powershell
       run: cargo test
     - name: Compile Windows EXEs
-      shell: pwsh
+      shell: powershell
       run: cargo build --release
     - name: Verify Windows launcher recovery and child lifetime
-      shell: pwsh
+      shell: powershell
       run: ./scripts/test-launcher.ps1
     - name: Test and build Japanese Tauri Settings
-      shell: pwsh
+      shell: powershell
       run: |
         $v = '${{ steps.version.outputs.version }}'
         $settingsVersion=(Select-String -Path settings-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
@@ -112,7 +120,7 @@ runs:
         cargo build --release --manifest-path settings-tauri/Cargo.toml
         if($LASTEXITCODE -ne 0){throw 'Tauri build failed'}
     - name: Validate updater script syntax
-      shell: pwsh
+      shell: powershell
       run: |
         $tokens=$null
         $parseErrors=$null

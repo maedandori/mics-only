@@ -28,7 +28,7 @@ concurrency:
 jobs:
   pr_verify:
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]
     permissions:
       contents: read
     steps:
@@ -36,8 +36,9 @@ jobs:
       - id: core
         uses: ./.github/actions/build-and-test-core
       - name: Validate unsigned portable ZIP (local only)
-        shell: pwsh
+        shell: powershell
         run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue release-package,core-package,dist
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
           Copy-Item target/release/mics-core.exe release-package/mics-core-a.exe
@@ -56,7 +57,7 @@ jobs:
 
   build:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]
     permissions:
       contents: write
     steps:
@@ -67,8 +68,9 @@ jobs:
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        shell: pwsh
+        shell: powershell
         run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue release-package,core-package,dist
           if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
             $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
             if ($null -eq $signtool) { throw 'signtool.exe not found on runner' }
@@ -100,7 +102,7 @@ jobs:
           if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
       - name: Check if release tag already exists
         id: check_tag
-        shell: pwsh
+        shell: powershell
         run: |
           $tag = "v${{ steps.core.outputs.version }}"
           $existing = git ls-remote origin "refs/tags/$tag"
