@@ -1,4 +1,9 @@
 $ErrorActionPreference='Stop'
+$tcp = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$tcp.Start()
+$port = $tcp.LocalEndpoint.Port
+$tcp.Stop()
+$env:MICS_LOCAL_WEB_PORT = "$port"
 $root=Join-Path $env:TEMP ("mics-launcher-test-"+$PID)
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $launcher=$null
@@ -27,7 +32,7 @@ interval_seconds=30
 '@ | Set-Content (Join-Path $root 'mics.ini') -Encoding ascii
   $core=$null
   for($i=0;$i -lt 35;$i++){
-    try{$core=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{}
+    try{$core=Invoke-RestMethod "http://127.0.0.1:$port/api/status" -TimeoutSec 2}catch{}
     if($core -and $core.ok -and $core.mode -eq 'MIRROR_ONLY'){break}
     Start-Sleep -Seconds 2
   }
@@ -42,6 +47,7 @@ interval_seconds=30
   if(Get-Process -Id $coreId -ErrorAction SilentlyContinue){throw 'Core survived launcher termination'}
   Write-Host 'Launcher crash recovery and child job lifetime verified'
 }finally{
+  Remove-Item Env:\MICS_LOCAL_WEB_PORT -ErrorAction SilentlyContinue
   if($launcher -and !$launcher.HasExited){Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue}
   Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -6,6 +6,10 @@ static VUE_ASSETS_STATE: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_WEB_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_SSE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
+pub fn web_port()->u16{
+    std::env::var("MICS_LOCAL_WEB_PORT").ok().and_then(|v|v.trim().parse::<u16>().ok()).filter(|&p|p>=1024).unwrap_or(8787)
+}
+
 #[derive(Clone)]
 pub struct LocalState {
     pub snapshot: Arc<Mutex<Value>>,
@@ -394,11 +398,15 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
     }
     // Loopback binding protects network access. Host validation additionally
     // prevents other websites from using DNS rebinding to read local production data.
+    let port=web_port();
     let host=req.lines().find_map(|line|{
         let (name,value)=line.split_once(':')?;
         if name.eq_ignore_ascii_case("Host"){Some(value.trim().to_ascii_lowercase())}else{None}
     }).unwrap_or_default();
-    if !matches!(host.as_str(),"127.0.0.1:8787"|"localhost:8787"|"[::1]:8787") {
+    let h1=format!("127.0.0.1:{port}");
+    let h2=format!("localhost:{port}");
+    let h3=format!("[::1]:{port}");
+    if host!=h1 && host!=h2 && host!=h3 {
         reply(&mut stream,"403 Forbidden","text/plain",b"Localhost only","no-store");return
     }
 
@@ -436,7 +444,9 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
         // Reject cross-site EventSource requests, even when Host is localhost.
         let origin=req.lines().find_map(|l|l.split_once(':').and_then(|(k,v)|
             k.eq_ignore_ascii_case("Origin").then_some(v.trim().to_ascii_lowercase())));
-        if origin.as_ref().is_some_and(|v|v!="http://127.0.0.1:8787"&&v!="http://localhost:8787"){
+        let o1=format!("http://127.0.0.1:{port}");
+        let o2=format!("http://localhost:{port}");
+        if origin.as_ref().is_some_and(|v|v!=&o1&&v!=&o2){
             reply(&mut stream,"403 Forbidden","text/plain",b"Origin rejected","no-store");return
         }
         let _=stream.set_write_timeout(Some(Duration::from_secs(8)));
@@ -447,9 +457,11 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
         if method!="PUT"{
             reply(&mut stream,"405 Method Not Allowed","text/plain",b"PUT required","no-store");return
         }
+        let o1=format!("http://127.0.0.1:{port}");
+        let o2=format!("http://localhost:{port}");
         let allowed=req.lines().find_map(|l|l.split_once(':').and_then(|(k,v)|
             k.eq_ignore_ascii_case("Origin").then_some(v.trim().to_ascii_lowercase())))
-            .is_none_or(|v|v=="http://127.0.0.1:8787"||v=="http://localhost:8787");
+            .is_none_or(|v|v==o1||v==o2);
         if !allowed{
             reply(&mut stream,"403 Forbidden","text/plain",b"Origin rejected","no-store");return
         }
@@ -688,7 +700,7 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
             let v=snapshot();
             ("200 OK","application/json; charset=utf-8",serde_json::to_vec(&json!({
                 "ok":true,"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"mode":mode,"sampled_at":v.get("sampled_at"),"machine_count":v["machines"].as_array().map(|a|a.len()).unwrap_or(0),
-                "server":"127.0.0.1:8787",
+                "server":format!("127.0.0.1:{port}"),
                 "sync_status":state.sync_status.lock().map(|s|s.clone()).unwrap_or("UNKNOWN".into()),
                 "last_sync_at":state.last_sync_at.lock().ok().and_then(|v|v.clone()),
                 "poll_interval_seconds":state.poll_interval_seconds.lock().ok().and_then(|v|*v),
@@ -711,16 +723,23 @@ pub fn start(state:LocalState)->Result<(),String>{
     let mut listener=None;
     // Windows may retain the old listener while Stop-Process completes.
     // Retry for 20 seconds rather than exiting after only 3 seconds.
+    let port=web_port();
+    let bind_addr=format!("127.0.0.1:{port}");
     for _ in 0..100 {
-        match TcpListener::bind("127.0.0.1:8787"){
+        let bound = if port == 8787 {
+            TcpListener::bind("127.0.0.1:8787")
+        } else {
+            TcpListener::bind(&bind_addr)
+        };
+        match bound{
             Ok(l)=>{listener=Some(l);break},
             Err(_)=>thread::sleep(Duration::from_millis(200))
         }
     }
-    let listener=listener.ok_or("LOCAL_WEB_BIND_FAILED: port 8787 busy after 20 second restart retry")?;
+    let listener=listener.ok_or_else(||format!("LOCAL_WEB_BIND_FAILED: port {port} busy after 20 second restart retry"))?;
     start_local_json_watcher(state.clone());
     thread::spawn(move ||{
-        println!("LOCAL_WEB_READY http://127.0.0.1:8787");
+        println!("LOCAL_WEB_READY http://{bind_addr}");
         for client in listener.incoming(){
             match client{
                 Ok(stream)=>{

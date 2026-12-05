@@ -2,105 +2,70 @@ name: Build and Test MICS Only Core
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - name: Verify pre-installed Rust toolchain
+      shell: powershell
+      run: |
+        rustc --version
+        if ($LASTEXITCODE -ne 0) { throw 'rustc not found on runner' }
+        cargo --version
+        if ($LASTEXITCODE -ne 0) { throw 'cargo not found on runner' }
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
     - name: Verify Rust, frontend, and release versions match
       id: version
-      shell: pwsh
+      shell: powershell
       run: |
         $cargo = Get-Content Cargo.toml -Raw
         $match = [regex]::Match($cargo, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"')
         if (!$match.Success) { throw 'Cargo.toml version not found' }
         $version = $match.Groups[1].Value
-        $frontend = (Get-Content local-vue/package.json -Raw | ConvertFrom-Json).version
+        $frontend = (Get-Content local-vue/package.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
         if ($frontend -ne $version) { throw "Version mismatch: Cargo=$version, frontend=$frontend" }
         Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
     - name: Preflight material calculation and data-source contract
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/material-preflight.test.mjs
     - name: Build original HTML/CSS/JavaScript template (no Vue)
       working-directory: local-vue
-      shell: pwsh
+      shell: powershell
       run: |
-        npm install --no-audit --no-fund
-        npm run build
+        npm.cmd install --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+        npm.cmd run build
+        if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
     - name: Verify original vanilla JS template files
-      shell: pwsh
+      shell: powershell
       run: |
-        $v = '${{ steps.version.outputs.version }}'
-        if (!(Test-Path "www/vue-v$v/index.html")) { throw 'Vue index missing' }
-        foreach ($page in @('change-schedule.html','status-colors.html','change-aliases.html')) {
-          if (!(Test-Path (Join-Path "www/vue-v$v" $page))) { throw "Original template page missing: $page" }
-        }
-        foreach ($file in @('change-aliases.json','status-colors.json')) {
-          if (!(Test-Path (Join-Path "www/vue-v$v/data" $file))) { throw "Settings JSON missing: $file" }
-        }
-        if (!(Get-ChildItem "www/vue-v$v/assets" -Filter '*.js')) { throw 'Vue JS asset missing' }
-        if (!(Get-ChildItem "www/vue-v$v/assets" -Filter '*.css')) { throw 'Template CSS asset missing' }
-        if (!(Test-Path "www/vue-v$v/js/vanilla-runtime.js")) { throw 'Native JS runtime missing' }
-        $layoutCss = "www/vue-v$v/css/tailwind-generated.css"
-        if (!(Test-Path $layoutCss) -or (Get-Item $layoutCss).Length -lt 4000) { throw 'Machine grid CSS missing from current release' }
-        if (!(Test-Path "www/vue-v$v/assets/compiled-expressions.js")) { throw 'Precompiled template expressions missing' }
-        $schedule=Get-Content "www/vue-v$v/js/change-schedule-app.js" -Raw
-        if ($schedule -notmatch 'if \(!item\.types\.length\) continue') { throw 'Original event-only schedule filtering is missing' }
-        if ($schedule -match 'if \(!item\.types\.length && !drying\) continue') { throw 'Drying-only non-event rows were reintroduced' }
-        if ($schedule -notmatch 'isDryingChange\(r,item\.types,state\.aliasCfg,prevRow\)') { throw 'Drying tag is not gated by mold/color events' }
-        $common=Get-Content "www/vue-v$v/js/common.js" -Raw
-        if (!$common.Contains("types.push('刻印確認')")) { throw 'Stamp confirmation is missing' }
-        if (!$common.Contains("if (nextStamp) types.push('刻印確認');")) { throw 'Wrong stamp confirmation: must check the NEXT product only' }
-        if ($common.Contains("if (prevStamp || nextStamp) types.push('刻印確認');")) { throw 'Stamp inherited from previous mold again' }
-        if (!$common.Contains('isDryingChange')) { throw 'Drying transition helper is missing' }
-        $aliasPage=Get-Content "www/vue-v$v/js/change-aliases-app.js" -Raw
-        if (!$aliasPage.Contains("id: 'animation'")) { throw 'Status animation tab is absent' }
-        if (!$aliasPage.Contains('const animationReadOnly = true')) { throw 'Local animation editing must stay read-only' }
-        $aliasCommon=Get-Content "www/vue-v$v/js/common.js" -Raw
-        if (!$aliasCommon.Contains('machineAnimationEffect')) { throw 'Local alias JSON animation matching absent' }
-        $dashboard=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw
-        if (!$dashboard.Contains('mics-node-anim-blink')) { throw 'Full-node status animation is absent' }
-        if ($dashboard.Contains('extractDryingMold(m,state.aliasCfg)')) { throw 'Drying tag still permanently shown on each mold' }
-        if (!$dashboard.Contains("new EventSource('/api/live')")) { throw 'Dashboard live JSON stream missing' }
-        if (!$dashboard.Contains("fetch('/api/json-versions'")) { throw 'Local JSON version watchdog missing from dashboard' }
-        if (!$schedule.Contains("fetch('/api/json-versions'")) { throw 'Local JSON version watchdog missing from schedule' }
-        if (!$dashboard.Contains('queueMicrotask(()=>void load())')) { throw 'Busy dashboard must replay missed updates' }
-        if (!$schedule.Contains("new EventSource('/api/live')")) { throw 'Schedule live JSON stream missing' }
-        if (!$schedule.Contains('displayTypes: changeEventTags(r,item.types,state.aliasCfg,prevRow)')) { throw '乾燥 and 刻印 tags missing from schedule 区分' }
-        if (!$dashboard.Contains('changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)')) { throw 'Machine node change tags missing' }
-        if (!$schedule.Contains('ev.displayTypes')) { throw 'Schedule table is not using unified event tags' }
-        if (!$dashboard.Contains('refreshLocalSchedule')) { throw 'Dashboard must refresh changed schedule JSON' }
-        if (!$dashboard.Contains('mics-next-compact') -or !$dashboard.Contains('次の金型')) { throw 'Machine node missing compact next-change panel' }
-        if (!$dashboard.Contains('品番替え')) { throw 'Local product-only change detection absent' }
-        if (!$dashboard.Contains('refreshLocalSchedule(true)')) { throw 'SSE schedule update still throttled' }
-        $compiled=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw
-        if ($compiled.Contains("from 'vue'")) { throw 'Vue runtime reference remained' }
+        node local-vue/tests/vanilla-template-contract.mjs '${{ steps.version.outputs.version }}'
+        if ($LASTEXITCODE -ne 0) { throw 'Vanilla template contract verification failed' }
     - name: Test local next-change detection (JSON only)
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/next-change.test.mjs
     - name: Test local JSON SSE and refresh watchdog wiring
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/json-live-watchdog.test.mjs
     - name: Test offline 7-day change schedule wiring
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/weekly-7day-offline.test.mjs
     - name: Test Japanese interface labels
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/japanese-ui.test.mjs local-vue/tests/shared-schedule-core.test.mjs local-vue/tests/workflow-routing.test.mjs
     - name: Test Rust
-      shell: pwsh
+      shell: powershell
       run: cargo test
     - name: Compile Windows EXEs
-      shell: pwsh
+      shell: powershell
       run: cargo build --release
     - name: Verify Windows launcher recovery and child lifetime
-      shell: pwsh
+      shell: powershell
       run: ./scripts/test-launcher.ps1
     - name: Test and build Japanese Tauri Settings
-      shell: pwsh
+      shell: powershell
       run: |
         $v = '${{ steps.version.outputs.version }}'
         $settingsVersion=(Select-String -Path settings-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
         if($settingsVersion -ne $v -or $uiVersion -ne $settingsVersion){throw 'Settings version mismatch'}
         node --check settings-tauri/ui/app.js
         if($LASTEXITCODE -ne 0){throw 'Tauri frontend syntax failed'}
@@ -112,7 +77,7 @@ runs:
         cargo build --release --manifest-path settings-tauri/Cargo.toml
         if($LASTEXITCODE -ne 0){throw 'Tauri build failed'}
     - name: Validate updater script syntax
-      shell: pwsh
+      shell: powershell
       run: |
         $tokens=$null
         $parseErrors=$null
