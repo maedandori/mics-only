@@ -118,8 +118,12 @@ mod windows {
         if child.try_wait().map_err(err)?.is_none(){child.kill().map_err(err)?;}
         child.wait().map_err(err)?;Ok(())
     }
+    fn web_port()->u16{
+        env::var("MICS_LOCAL_WEB_PORT").ok().and_then(|v|v.trim().parse::<u16>().ok()).filter(|&p|p>=1024).unwrap_or(8787)
+    }
     fn health()->Option<Value>{
-        ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).build().get("http://127.0.0.1:8787/api/status").call().ok()?.into_json().ok()
+        let url=format!("http://127.0.0.1:{}/api/status",web_port());
+        ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).build().get(&url).call().ok()?.into_json().ok()
     }
     fn matching(v:&Value,child:&Child,slot:&Slot)->bool{
         v["ok"]==true&&v["pid"].as_u64()==Some(child.id() as u64)&&v["version"].as_str()==Some(slot.version.as_str())
