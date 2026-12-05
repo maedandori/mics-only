@@ -20,7 +20,7 @@ runs:
         $match = [regex]::Match($cargo, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"')
         if (!$match.Success) { throw 'Cargo.toml version not found' }
         $version = $match.Groups[1].Value
-        $frontend = (Get-Content local-vue/package.json -Raw | ConvertFrom-Json).version
+        $frontend = (Get-Content local-vue/package.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
         if ($frontend -ne $version) { throw "Version mismatch: Cargo=$version, frontend=$frontend" }
         Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
     - name: Preflight material calculation and data-source contract
@@ -65,7 +65,7 @@ runs:
       run: |
         $v = '${{ steps.version.outputs.version }}'
         $settingsVersion=(Select-String -Path settings-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
         if($settingsVersion -ne $v -or $uiVersion -ne $settingsVersion){throw 'Settings version mismatch'}
         node --check settings-tauri/ui/app.js
         if($LASTEXITCODE -ne 0){throw 'Tauri frontend syntax failed'}

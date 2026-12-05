@@ -726,7 +726,12 @@ pub fn start(state:LocalState)->Result<(),String>{
     let port=web_port();
     let bind_addr=format!("127.0.0.1:{port}");
     for _ in 0..100 {
-        match TcpListener::bind(&bind_addr){
+        let bound = if port == 8787 {
+            TcpListener::bind("127.0.0.1:8787")
+        } else {
+            TcpListener::bind(&bind_addr)
+        };
+        match bound{
             Ok(l)=>{listener=Some(l);break},
             Err(_)=>thread::sleep(Duration::from_millis(200))
         }
