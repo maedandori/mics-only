@@ -18,11 +18,14 @@ on:
       - '.github/workflows/build.yml'
 concurrency:
   group: mics-local-web-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   pr_verify:
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Windows, X64]
+    defaults:
+      run:
+        shell: powershell
     permissions:
       contents: read
     steps:
@@ -33,28 +36,45 @@ jobs:
       - name: Build and test web only
         working-directory: local-vue
         run: |
-          npm install --no-audit --no-fund
-          npm run build
+          npm.cmd install --no-audit --no-fund
+          if($LASTEXITCODE -ne 0){throw 'npm install failed'}
+          npm.cmd run build
+          if($LASTEXITCODE -ne 0){throw 'Local Web build failed'}
       - name: Verify actual native card in Chromium
         working-directory: local-vue
         run: |
-          npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1
-          npx playwright install --with-deps chromium
+          npm.cmd install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1
+          if($LASTEXITCODE -ne 0){throw 'Playwright install failed'}
+          npx.cmd playwright install chromium
+          if($LASTEXITCODE -ne 0){throw 'Chromium install failed'}
           node scripts/verify-pastel-browser.mjs
+          if($LASTEXITCODE -ne 0){throw 'Chromium regression failed'}
       - name: Run regression tests from repository root
-        run: node --test local-vue/tests/*.test.mjs
+        run: |
+          $tests=@(Get-ChildItem 'local-vue/tests/*.test.mjs' -File | ForEach-Object FullName)
+          if(-not $tests.Count){throw 'No regression tests'}
+          node --test $tests
+          if($LASTEXITCODE -ne 0){throw 'Local Web regression tests failed'}
       - name: Validate unsigned Web package (local only)
         run: |
-          v="$(cat local-vue/web-release-version.txt)"
-          node local-vue/scripts/package-web.mjs "$v"
-          (cd web-package && zip -qr ../MICS-Web.zip .)
-          unzip -t MICS-Web.zip
-          unzip -p MICS-Web.zip web-manifest.json
+          $v=(Get-Content 'local-vue/web-release-version.txt' -Raw).Trim()
+          node local-vue/scripts/package-web.mjs $v
+          if($LASTEXITCODE -ne 0){throw 'Web package generation failed'}
+          Compress-Archive -Path 'web-package/*' -DestinationPath 'MICS-Web.zip' -Force
+          $target=Join-Path $env:RUNNER_TEMP ('mics-web-verify-'+$env:GITHUB_RUN_ID)
+          Expand-Archive -Path 'MICS-Web.zip' -DestinationPath $target -Force
+          $manifest=Get-Content (Join-Path $target 'web-manifest.json') -Raw | ConvertFrom-Json
+          if($manifest.web_version -ne $v){throw 'Web ZIP version mismatch'}
+          if(!(Test-Path (Join-Path $target 'index.html'))){throw 'Missing packaged index.html'}
+          Write-Output "WEB_PACKAGE_VALIDATED $v"
 
   web:
-    # Playwright 1.56.1 requires a supported runner; ubuntu-latest is now 26.04.
+    # Independent web release uses the HONSYA163 Windows runner, no hosted minutes.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Windows, X64]
+    defaults:
+      run:
+        shell: powershell
     permissions:
       contents: write
     steps:
@@ -65,44 +85,50 @@ jobs:
       - name: Build and test web only
         working-directory: local-vue
         run: |
-          npm install --no-audit --no-fund
-          npm run build
+          npm.cmd install --no-audit --no-fund
+          if($LASTEXITCODE -ne 0){throw 'npm install failed'}
+          npm.cmd run build
+          if($LASTEXITCODE -ne 0){throw 'Local Web build failed'}
       - name: Verify actual native card in Chromium
         working-directory: local-vue
         run: |
-          npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1
-          npx playwright install --with-deps chromium
+          npm.cmd install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1
+          if($LASTEXITCODE -ne 0){throw 'Playwright install failed'}
+          npx.cmd playwright install chromium
+          if($LASTEXITCODE -ne 0){throw 'Chromium install failed'}
           node scripts/verify-pastel-browser.mjs
+          if($LASTEXITCODE -ne 0){throw 'Chromium regression failed'}
       - name: Run regression tests from repository root
-        run: node --test local-vue/tests/*.test.mjs
+        run: |
+          $tests=@(Get-ChildItem 'local-vue/tests/*.test.mjs' -File | ForEach-Object FullName)
+          if(-not $tests.Count){throw 'No regression tests'}
+          node --test $tests
+          if($LASTEXITCODE -ne 0){throw 'Local Web regression tests failed'}
       - name: Resolve Web version
         id: version
         env:
           REQUESTED_VERSION: ${{ inputs.web_version }}
         run: |
-          v="${REQUESTED_VERSION:-$(cat local-vue/web-release-version.txt)}"
-          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+          $v=if($env:REQUESTED_VERSION){$env:REQUESTED_VERSION}else{(Get-Content 'local-vue/web-release-version.txt' -Raw).Trim()}
+          if($v -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid Web version'}
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
       - name: Package independently versioned UI
         env:
           WEB_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          node local-vue/scripts/package-web.mjs "$WEB_VERSION"
-          cd web-package
-          zip -qr ../MICS-Web.zip .
+          node local-vue/scripts/package-web.mjs $env:WEB_VERSION
+          if($LASTEXITCODE -ne 0){throw 'Web package generation failed'}
+          Compress-Archive -Path 'web-package/*' -DestinationPath 'MICS-Web.zip' -Force
+          if(!(Test-Path 'MICS-Web.zip')){throw 'Missing MICS-Web.zip'}
       - name: Refuse reuse of an immutable web tag
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           WEB_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if git ls-remote --exit-code origin "refs/tags/web-v$WEB_VERSION"; then
-            echo "Version already published; choose a new version"
-            exit 1
-          else
-            code=$?
-            test "$code" -eq 2
-          fi
+          $existing=git ls-remote origin "refs/tags/web-v$env:WEB_VERSION"
+          if($LASTEXITCODE -ne 0){throw 'Git tag check failed'}
+          if(-not [string]::IsNullOrWhiteSpace($existing)){throw "Web version $env:WEB_VERSION already published"}
       - name: Publish separate release (does not replace latest Core)
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
