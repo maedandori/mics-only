@@ -69,7 +69,7 @@ jobs:
           Write-Output "WEB_PACKAGE_VALIDATED $v"
 
   web:
-    # Playwright 1.56.1 requires a supported runner; ubuntu-latest is now 26.04.
+    # Independent web release uses the HONSYA163 Windows runner, no hosted minutes.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Windows, X64]
     defaults:
