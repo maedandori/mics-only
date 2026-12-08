@@ -50,7 +50,8 @@ test('Web CI validates Web and Windows-workflow PRs; only version bump publishes
  assert.equal(triggers(push,['local-vue/web-release-version.txt']),true);
  assert.equal(triggers(push,['local-vue/scripts/mics-pastel-nodes.css']),false);
  assert.match(web,/Verify actual native card in Chromium/);
- assert.match(web,/node --test local-vue\/tests\/\*\.test\.mjs/);
+ assert.match(web,/node --test \$tests/);
+ assert.match(web,/Get-ChildItem 'local-vue\/tests\/\*\.test\.mjs'/);
  assert.match(web,/Package independently versioned UI/);
 });
 
@@ -79,6 +80,8 @@ test('PR validates the local web package without write permissions or publicatio
  const pr=web.slice(web.indexOf('  pr_verify:'),web.indexOf('\n  web:'));
  assert.match(pr,/contents: read/);
  assert.match(pr,/node local-vue\/scripts\/package-web\.mjs/);
- assert.match(pr,/unzip -t MICS-Web\.zip/);
+ assert.match(pr,/Compress-Archive -Path 'web-package\/\*'/);
+ assert.match(pr,/Expand-Archive -Path 'MICS-Web\.zip'/);
+ assert.match(pr,/web_version -ne \$v/);
  assert.doesNotMatch(pr,/contents: write|action-gh-release|secrets\./);
 });
