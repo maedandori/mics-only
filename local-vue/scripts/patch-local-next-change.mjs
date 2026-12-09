@@ -30,7 +30,7 @@ export function patchNextChange(root){
   '  const types=[...(item?.types||[])];',
   "  if(i===current.i+1&&/生産調整|号機待ち|機械待ち|材料待ち|待機|生産休止/.test(r.product_name||''))return {row:r,hold:true,types:[],type:'',nextColor:'',between:0};",
   "  if(!types.length&&r.mold_no&&!/サンプル|テスト|TEST/i.test([r.product_name,r.mold_name,r.color].join(' ').normalize('NFKC'))&&norm(r.product_name)!==norm(cur.product_name||m.product_name))types.push('品番替え');",
-  '  if(types.length)return {types,type:types.join("・"),row:r,prevRow:i>0?annotations[i-1].r:cur,nextColor:types.includes('サンプル')?'サンプル':item?.curColor||extractColor(r,cfg),between};',
+  '  if(types.length)return {types,type:types.join("・"),row:r,prevRow:i>0?annotations[i-1].r:cur,nextColor:types.includes("サンプル")?"サンプル":item?.curColor||extractColor(r,cfg),between};',
   '  if(Number.isFinite(t)&&Number.isFinite(end)&&end>t)between+=(end-t)/1000;',
   ' }',
   ' return null;',
