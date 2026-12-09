@@ -1,0 +1,200 @@
+param(
+ [Parameter(Mandatory=$true)][string]$Root,
+ [ValidateSet('all','launcher','settings','web')][string]$Component='all',
+ [string]$RequestId='',
+ [int]$SettingsPid=0,
+ [string]$CurrentSettings=''
+)
+$ErrorActionPreference='Stop'
+$Root=[IO.Path]::GetFullPath($Root)
+$data=Join-Path $Root 'data'
+[IO.Directory]::CreateDirectory($data)|Out-Null
+$statusPath=Join-Path $data 'component-update-status.json'
+$lock=$null;$stage=$null;$keepStage=$false;$settingsClosed=$false
+function Set-UpdateStatus([string]$phase,[string]$message){
+ try{
+  $v=@{id=$RequestId;component=$Component;status=$phase;message=$message;settings_pid=$SettingsPid}|ConvertTo-Json -Compress
+  $tmp=$statusPath+'.tmp'
+  [IO.File]::WriteAllText($tmp,$v,(New-Object Text.UTF8Encoding($false)))
+  if(Test-Path -LiteralPath $statusPath){[IO.File]::Replace($tmp,$statusPath,$null)}else{[IO.File]::Move($tmp,$statusPath)}
+ }catch{}
+}
+function Read-JsonFile([string]$path){try{Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json}catch{$null}}
+function Own-Processes([string]$name){
+ $path=Join-Path $Root ($name+'.exe')
+ @(Get-CimInstance Win32_Process -Filter ("name='"+$name+".exe'") -ErrorAction Stop|Where-Object{$_.ExecutablePath -ieq $path})
+}
+function LocalHealth {try{Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{$null}}
+function Valid-Version([string]$v){$v -match '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'}
+function Wait-OwnExit([int]$procId,[int]$seconds){
+ for($i=0;$i -lt $seconds;$i++){
+  if(-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)){return $true}
+  Start-Sleep -Seconds 1
+ }
+ return (-not (Get-Process -Id $procId -ErrorAction SilentlyContinue))
+}
+function Test-Launcher([int]$procId,[string]$expected,[bool]$wasActive){
+ for($i=0;$i -lt 180;$i++){
+  if(-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)){return $false}
+  $s=Read-JsonFile (Join-Path $data 'launcher-status.json')
+  $h=LocalHealth
+  if($s.launcher_pid -eq $procId -and $s.launcher_version -eq $expected -and $s.phase -eq 'RUNNING' -and $h.ok -and $h.version -eq $s.core_version){
+   $cores=@(Own-Processes 'mics-core-a')+@(Own-Processes 'mics-core-b')
+   if($cores.Count -eq 1 -and $cores[0].ProcessId -eq $h.pid -and $cores[0].ParentProcessId -eq $procId){
+    if($wasActive){if($h.mode -eq 'ACTIVE' -and $h.firebird_ok -eq $true -and $h.sync_status -eq 'SYNCED'){return $true}}
+    elseif($h.mode -in @('ACTIVE','STANDBY','MIRROR_ONLY')){return $true}
+   }
+  }
+  Start-Sleep -Seconds 1
+ }
+ return $false
+}
+function Download-VerifiedRelease($release,[string]$assetName,[string]$destination){
+ $tag=[string]$release.tag_name
+ if($release.draft -or $tag -notmatch '^(v|web-v|mw)\d+\.\d+\.\d+$'){throw 'Invalid release tag'}
+ $assets=@($release.assets|Where-Object{$_.name -ceq $assetName})
+ if($assets.Count -ne 1){throw 'Missing unique release asset'}
+ $asset=$assets[0];$expectedUrl="https://github.com/maedandori/mics-only/releases/download/$tag/$assetName"
+ if($asset.browser_download_url -cne $expectedUrl -or [long]$asset.size -le 0 -or [long]$asset.size -gt 120MB -or [string]$asset.digest -notmatch '^sha256:[a-fA-F0-9]{64}$'){throw 'Untrusted release metadata'}
+ Invoke-WebRequest -UseBasicParsing -Uri $expectedUrl -OutFile $destination -TimeoutSec 180
+ if((Get-Item -LiteralPath $destination).Length -ne [long]$asset.size -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine ([string]$asset.digest).Substring(7)){throw 'Release SHA256/size mismatch'}
+}
+function Probe-Version([string]$path,[string]$flag,[string]$expected){
+ $out=Join-Path $stage ('probe-'+[guid]::NewGuid().ToString('N')+'.txt')
+ $p=Start-Process -FilePath $path -ArgumentList $flag -RedirectStandardOutput $out -WindowStyle Hidden -PassThru
+ if(-not $p.WaitForExit(10000)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;throw 'Version probe timed out'}
+ if($p.ExitCode -ne 0 -or (Get-Content -LiteralPath $out -Raw).Trim() -cne $expected){throw 'Component version mismatch'}
+}
+function Replace-Component([string]$name){
+ $dest=Join-Path $Root $name
+ $source=Join-Path $stage $name
+ $backup=Join-Path $stage ($name+'.previous')
+ if(!(Test-Path -LiteralPath $dest -PathType Leaf)){throw 'Installed component missing'}
+ Copy-Item -LiteralPath $dest -Destination $backup -ErrorAction Stop
+ $tmp=Join-Path $Root ($name+'.component-new')
+ if(Test-Path -LiteralPath $tmp){throw 'Existing replacement file; inspect manually'}
+ Copy-Item -LiteralPath $source -Destination $tmp -ErrorAction Stop
+ try{
+  if((Get-FileHash -LiteralPath $tmp).Hash -ne (Get-FileHash -LiteralPath $source).Hash){throw 'Component copy mismatch'}
+  [IO.File]::Replace($tmp,$dest,$null)
+ }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+}
+function Restore-Component([string]$name){
+ $backup=Join-Path $stage ($name+'.previous')
+ if(!(Test-Path -LiteralPath $backup -PathType Leaf)){return}
+ $dest=Join-Path $Root $name
+ $tmp=Join-Path $Root ($name+'.component-restore')
+ if(Test-Path -LiteralPath $tmp){throw 'Existing rollback file'}
+ Copy-Item -LiteralPath $backup -Destination $tmp
+ [IO.File]::Replace($tmp,$dest,$null)
+}
+try{
+ $lock=[IO.File]::Open((Join-Path $data 'component-update.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+ Set-UpdateStatus 'checking' 'Checking release'
+ $headers=@{'User-Agent'='mics-component-updater';'Accept'='application/vnd.github+json'}
+ if($Component -eq 'web'){
+  $releases=Invoke-RestMethod -Uri 'https://api.github.com/repos/maedandori/mics-only/releases?per_page=50' -Headers $headers -TimeoutSec 30
+  $release=@($releases|Where-Object{!$_.draft -and $_.tag_name -match '^(web-v|mw)\d+\.\d+\.\d+$' -and @($_.assets|Where-Object name -eq 'MICS-Web.zip').Count -eq 1}|Sort-Object { [version]($_.tag_name -replace '^(web-v|mw)','') } -Descending|Select-Object -First 1)
+  if($release.Count -ne 1){throw 'No published Web release'}
+  $target=[string]$release[0].tag_name -replace '^(web-v|mw)',''
+  $req=Join-Path $data 'web-update.request'
+  if(Test-Path -LiteralPath $req){throw 'Web update already pending'}
+  $tmp=Join-Path $data ('web-local-'+[guid]::NewGuid().ToString('N')+'.tmp')
+  [IO.File]::WriteAllText($tmp,(@{target=$target}|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+  try{[IO.File]::Move($tmp,$req)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+  Set-UpdateStatus 'requested' "Web update requested: $target";return
+ }
+ $release=Invoke-RestMethod -Uri 'https://api.github.com/repos/maedandori/mics-only/releases/latest' -Headers $headers -TimeoutSec 30
+ if($release.prerelease -or $release.tag_name -notmatch '^v\d+\.\d+\.\d+$'){throw 'Stable Core release required'}
+ $stage=Join-Path $data ('component-stage-'+[guid]::NewGuid().ToString('N'))
+ New-Item -ItemType Directory -Path $stage|Out-Null
+ Set-UpdateStatus 'downloading' 'Downloading and verifying bundle'
+ $zip=Join-Path $stage 'bundle.zip'
+ Download-VerifiedRelease $release 'MICS-Only-Launcher-Windows.zip' $zip
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $archive=[IO.Compression.ZipFile]::OpenRead($zip)
+ try{
+  foreach($name in @('component-manifest.json','mics-only.exe','mics-only-settings.exe')){
+   $entries=@($archive.Entries|Where-Object FullName -ceq $name)
+   if($entries.Count -ne 1 -or $entries[0].Length -le 0 -or $entries[0].Length -gt 60MB){throw 'Invalid component entry'}
+   [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0],(Join-Path $stage $name),$false)
+  }
+ }finally{$archive.Dispose()}
+ $manifest=Read-JsonFile (Join-Path $stage 'component-manifest.json')
+ if(!(Valid-Version $manifest.launcher_version) -or !(Valid-Version $manifest.settings_version) -or !(Valid-Version $manifest.core_version) -or ('v'+$manifest.core_version) -cne $release.tag_name){throw 'Invalid component manifest'}
+ $launchStatus=Read-JsonFile (Join-Path $data 'launcher-status.json')
+ $updateLauncher=$Component -in @('all','launcher')
+ $updateSettings=$Component -in @('all','settings')
+ if($updateLauncher -and (Valid-Version $launchStatus.launcher_version) -and [version]$launchStatus.launcher_version -ge [version]$manifest.launcher_version){$updateLauncher=$false}
+ if($updateSettings -and (Valid-Version $CurrentSettings) -and [version]$CurrentSettings -ge [version]$manifest.settings_version){$updateSettings=$false}
+ if($updateLauncher){Probe-Version (Join-Path $stage 'mics-only.exe') '--launcher-version' $manifest.launcher_version}
+ if($updateSettings){Probe-Version (Join-Path $stage 'mics-only-settings.exe') '--settings-version' $manifest.settings_version}
+ # Do not interrupt a legacy supervisor; initial upgrade requires maintenance.
+ $launchers=@(Own-Processes 'mics-only')
+ if($updateLauncher -and $launchers.Count -gt 1){throw 'Multiple Launcher processes; update deferred'}
+ if($updateLauncher -and $launchers.Count -eq 1 -and ($launchStatus.launcher_pid -ne $launchers[0].ProcessId -or !(Valid-Version $launchStatus.launcher_version) -or [version]$launchStatus.launcher_version -lt [version]'1.0.3')){throw 'Legacy Launcher must be stopped during maintenance before this first upgrade'}
+ if($updateSettings){
+  $settings=@(Own-Processes 'mics-only-settings')
+  if($settings.Count -gt 1 -or ($settings.Count -eq 1 -and $settings[0].ProcessId -ne $SettingsPid)){throw 'Close Settings before updating'}
+  if($settings.Count -eq 1){
+   Set-UpdateStatus 'waiting-settings' 'Settings must close to install verified update'
+   if(!(Wait-OwnExit $SettingsPid 120)){throw 'Settings still open'}
+   $settingsClosed=$true
+  }
+ }
+ if($updateLauncher){
+  $wasRunning=$launchers.Count -eq 1;$wasActive=$false
+  if($wasRunning){
+   $h=LocalHealth;$wasActive=$h.mode -eq 'ACTIVE'
+   if(!$h.ok -or $h.mode -notin @('ACTIVE','STANDBY','MIRROR_ONLY')){throw 'Core not ready; update deferred'}
+   $shutdown=Join-Path $data 'launcher-drain.request'
+   $pidText=[string]$launchers[0].ProcessId
+   $stream=[IO.File]::Open($shutdown,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+   try{$b=[Text.Encoding]::ASCII.GetBytes($pidText);$stream.Write($b,0,$b.Length)}finally{$stream.Dispose()}
+   try{if(!(Wait-OwnExit $launchers[0].ProcessId 180)){throw 'Launcher did not drain; update deferred'}}
+   finally{if((Test-Path -LiteralPath $shutdown) -and (Get-Content -LiteralPath $shutdown -Raw).Trim() -eq $pidText){Remove-Item -LiteralPath $shutdown -Force -ErrorAction SilentlyContinue}}
+  }
+  if(@(Own-Processes 'mics-core-a').Count -or @(Own-Processes 'mics-core-b').Count -or @(Own-Processes 'mics-only').Count){throw 'Old Core/Launcher still running; update deferred'}
+  $candidate=$null
+  try{
+   Replace-Component 'mics-only.exe'
+   if($wasRunning){
+    $candidate=Start-Process -FilePath (Join-Path $Root 'mics-only.exe') -WorkingDirectory $Root -PassThru
+    if(!(Test-Launcher $candidate.Id $manifest.launcher_version $wasActive)){throw 'Launcher readiness failed'}
+   }
+  }catch{
+   $keepStage=$true
+   if($candidate -and !$candidate.HasExited){Stop-Process -Id $candidate.Id -Force -ErrorAction SilentlyContinue;$null=$candidate.WaitForExit(15000)}
+   Restore-Component 'mics-only.exe'
+   if($wasRunning -and @(Own-Processes 'mics-only').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only.exe') -WorkingDirectory $Root}
+   throw
+  }
+ }
+ if($updateSettings){
+  $candidate=$null
+  try{
+   Replace-Component 'mics-only-settings.exe'
+   if($settingsClosed){
+    $candidate=Start-Process -FilePath (Join-Path $Root 'mics-only-settings.exe') -WorkingDirectory $Root -PassThru
+    Start-Sleep -Seconds 5
+    if($candidate.HasExited){throw 'Settings startup failed'}
+   }
+  }catch{
+   $keepStage=$true
+   if($candidate -and !$candidate.HasExited){Stop-Process -Id $candidate.Id -Force -ErrorAction SilentlyContinue;$null=$candidate.WaitForExit(15000)}
+   Restore-Component 'mics-only-settings.exe'
+   if($settingsClosed -and @(Own-Processes 'mics-only-settings').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only-settings.exe') -WorkingDirectory $Root}
+   throw
+  }
+ }
+ if($Component -eq 'all'){
+  [IO.File]::WriteAllText((Join-Path $data 'core-update.request'),'settings-bundle')
+  Set-UpdateStatus 'requested' 'Launcher/Settings checked; Core update requested'
+ }else{Set-UpdateStatus 'success' 'Component update completed or already current'}
+}catch{
+ if($lock){Set-UpdateStatus 'failed' $_.Exception.Message}
+ if($settingsClosed){try{if(@(Own-Processes 'mics-only-settings').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only-settings.exe') -WorkingDirectory $Root}}catch{}}
+}finally{
+ if($stage -and !$keepStage){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
+ if($lock){$lock.Dispose()}
+}
