@@ -23,11 +23,82 @@ export function patchPastelLocal(root){
  if(headEnd<=0||!old.includes('mics-node-anim-blink'))throw Error('Local machine header mismatch');
  let opening=old.slice(0,headEnd).replace('class="card ','class="card mics-pastel-node ').replace(':data-machine="m.machine_no"',':data-machine="m.machine_no" :data-status="String(m.status_code)"');
  if(!opening.includes('mics-pastel-node')||!opening.includes(':data-status'))throw Error('Local card anchors');
- const nextAt=old.indexOf('<div class="sec-border border-t pt-1.5 mt-1.5 mics-next-compact">');
- if(nextAt<0)throw Error('Local next change not found');
- const next=old.slice(nextAt,old.lastIndexOf('</article>')).replace('mics-next-compact','mics-next-compact mics-pastel-next');
+ // Snapshot of the online grid markup; local next-plan countdown and offline-only capabilities.
  const metric='metricsByMachine[m.machine_no]';
- const body="\n  <header class=\"mics-pastel-header\">\n    <div class=\"mics-pastel-machine\">{{ m.machine_no }}<span class=\"mno-unit\">号機</span></div>\n    <div class=\"mics-pastel-status-wrap\"><status-badge class=\"mics-pastel-status\" :code=\"m.status_code\" :cfg=\"state.cfg\"></status-badge></div>\n    <div class=\"mics-pastel-operator\"><small>担当者</small><b>{{ m.staff_name || '—' }}</b></div>\n  </header>\n  <div class=\"mics-pastel-identity\">\n    <div class=\"mics-pastel-product-info\">\n      <div class=\"mics-pastel-kicker\">金型／製品</div>\n      <div class=\"mics-pastel-mold mold-title\" :title=\"m.mold_name\"><span v-if=\"m.mold_name\">{{ m.mold_name }}</span><i v-else>(金型名なし)</i></div>\n      <div class=\"mics-pastel-product prod-title\" :title=\"m.product_name\">{{ m.product_name || '—' }}</div>\n      <div class=\"mics-pastel-product-meta\">\n        <span class=\"mics-pastel-color color-tag\" :style=\"{backgroundColor: productColorStyle(METRIC.curColor,state.aliasCfg).bg,color: productColorStyle(METRIC.curColor,state.aliasCfg).text,borderColor: productColorStyle(METRIC.curColor,state.aliasCfg).border}\">色: <b>{{ METRIC.curColor || '—' }}</b></span>\n        <span>{{ m.mold_no || '—' }}</span><span>{{ m.pick_qty ?? '—' }}個取</span>\n      </div>\n    </div>\n    <donut-chart :pct=\"METRIC.pct\" :ng-pct=\"METRIC.ngPct\" :ok=\"METRIC.ok\" :plan=\"METRIC.plan\"></donut-chart>\n  </div>\n  <div class=\"mics-pastel-metrics\">\n    GAUGE\n    <dl class=\"mics-pastel-stats\">\n      <div><dt>ICON_PLAN予定数</dt><dd>{{ fmtNum(METRIC.plan) }}</dd></div>\n      <div><dt>ICON_OK良品数</dt><dd>{{ fmtNum(METRIC.ok) }}</dd></div>\n      <div><dt>ICON_NG不良数</dt><dd :class=\"{ 'text-red-600': METRIC.ng }\">{{ fmtNum(METRIC.ng) }}<small> ({{ METRIC.ngRate.toFixed(1) }}%)</small></dd></div>\n      <div><dt>ICON_REMAINING残数</dt><dd>{{ fmtNum(METRIC.remaining) }}</dd></div>\n    </dl>\n  </div>\n  LOCAL_NEXT\n".replaceAll('METRIC',metric).replaceAll('GAUGE','<cycle-gauge :actual="m.cycle_seconds" :target="m.target_cycle_seconds"></cycle-gauge>').replaceAll('LOCAL_NEXT',next).replace(/ICON_([A-Z]+)/g,(_,name)=>icon(name.toLowerCase()));
+ const body=String.raw`
+  <header class="mics-pastel-header">
+    <div class="mics-pastel-machine">{{ m.machine_no }}<span class="mno-unit">号機</span></div>
+    <div class="mics-pastel-status-wrap"><status-badge class="mics-pastel-status" :code="m.status_code" :cfg="state.cfg"></status-badge></div>
+    <div class="mics-pastel-operator"><small>担当者</small><b>{{ m.staff_name || '—' }}</b></div>
+  </header>
+  <div class="mics-pastel-identity">
+    <div class="mics-pastel-product-info">
+      <div class="mics-pastel-mold-row">
+        <div class="mics-pastel-mold mold-title" :title="m.mold_name"><span v-if="m.mold_name">{{ m.mold_name }}</span><i v-else>(金型名なし)</i></div>
+        <div class="mics-pastel-current-color color-tag"
+          :style="{backgroundColor:productColorStyle(METRIC.curColor,state.aliasCfg).bg,color:productColorStyle(METRIC.curColor,state.aliasCfg).text,borderColor:productColorStyle(METRIC.curColor,state.aliasCfg).border}">
+          色: <b>{{ METRIC.curColor || '—' }}</b>
+        </div>
+      </div>
+      <div class="mics-pastel-product prod-title" :title="m.product_name">{{ m.product_name || '—' }}</div>
+      <div class="mics-pastel-product-meta">
+        <span class="mics-pastel-mold-code">金型: <b>{{ m.mold_no || '—' }}</b></span>
+        <span class="mics-pastel-pick">{{ m.pick_qty ?? '—' }}個取</span>
+      </div>
+    </div>
+  </div>
+  <section class="mics-pastel-progress" aria-label="生産進捗">
+    <div class="mics-pastel-progress-main">
+      <div class="mics-pastel-progress-kicker">生産進捗</div>
+      <div class="mics-pastel-progress-summary">
+        <strong>{{ Math.round(Math.max(0, Number(METRIC.pct)||0)) }}<small>%</small></strong>
+        <div class="mics-pastel-progress-good">
+          <small>良品数 / 予定数</small>
+          <b><span class="mics-pastel-good-count">{{ fmtNum(METRIC.ok) }}</span><small> / {{ fmtNum(METRIC.plan) }} 個</small></b>
+        </div>
+      </div>
+      <div class="mics-pastel-progress-track" role="progressbar"
+        :aria-valuenow="Math.max(0,Math.min(100,Number(METRIC.pct)||0))"
+        aria-valuemin="0" aria-valuemax="100"
+        :aria-valuetext="(Number(METRIC.pct)||0).toFixed(1)+'%'">
+        <span class="mics-pastel-progress-ok"
+          :style="{width:Math.max(0,Math.min(100,Number(METRIC.pct)||0))+'%'}"></span>
+      </div>
+    </div>
+    <dl class="mics-pastel-stats" aria-label="不良数と残数">
+      <div class="mics-pastel-stat-ng"><dt>不良数</dt><dd :class="{ 'text-red-600': METRIC.ng }">{{ fmtNum(METRIC.ng) }}<small> ({{ METRIC.ngRate.toFixed(1) }}%)</small></dd></div>
+      <div><dt>残数</dt><dd>{{ fmtNum(METRIC.remaining) }}</dd></div>
+    </dl>
+  </section>
+  <div class="mics-pastel-metrics">
+    GAUGE
+  <div class="mics-pastel-next">
+    <template v-if="METRIC.change && METRIC.change.row">
+      <div class="mics-pastel-next-head">
+        <div class="mics-pastel-next-title">ICON_CHANGE<span>{{ METRIC.change.hold ? '次の予定' : '次:' }}</span></div>
+        <div class="mics-pastel-next-tags"><b v-if="METRIC.change.hold">調整・待機</b><change-tags v-else :types="changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)"></change-tags></div>
+        <div class="mics-pastel-next-time">
+          <template v-if="METRIC.change.hold"><b>ICON_PLAN{{ fmtDT(METRIC.change.row.start_at, false, true) }}</b><small v-if="METRIC.change.row.end_at">～ {{ fmtDT(METRIC.change.row.end_at, false, true) }}</small></template>
+          <template v-else-if="METRIC.changeAt">
+            <b>ICON_PLAN{{ fmtDT(METRIC.changeAt, false, true) }}</b>
+            <small class="mics-next-remain" :data-mics-target="METRIC.changeAt.toISOString()"></small>
+          </template>
+          <template v-else><b>ICON_PLAN予定 {{ fmtDT(METRIC.change.row.start_at, false, true) }}</b><small class="mics-next-remain" :data-mics-target="METRIC.change.row.start_at"></small></template>
+        </div>
+      </div>
+      <div class="mics-pastel-next-product" :title="METRIC.change.hold ? (METRIC.change.row.product_name || '') : ((METRIC.change.row.mold_name || '') + ' (' + (METRIC.change.row.mold_no || '') + ')')">
+        <span v-if="!METRIC.change.hold" class="mics-pastel-next-label">次:</span>
+        <b>{{ METRIC.change.hold ? (((METRIC.change.row.product_name||'').match(/生産調整(?:[（(][^）)]*[）)])?/)||[])[0]||'待機') : (METRIC.change.row.mold_name || METRIC.change.row.product_name || '—') }}</b>
+        <small v-if="!METRIC.change.hold">({{ METRIC.change.row.mold_no }})</small>
+        <b v-if="!METRIC.change.hold && METRIC.change.nextColor" class="mics-pastel-next-color"
+          :style="{backgroundColor:productColorStyle(METRIC.change.nextColor,state.aliasCfg).bg,color:productColorStyle(METRIC.change.nextColor,state.aliasCfg).text,borderColor:productColorStyle(METRIC.change.nextColor,state.aliasCfg).border}">色: {{ METRIC.change.nextColor }}</b>
+        
+      </div>
+    </template>
+    <div v-else class="mics-pastel-next-head"><div class="mics-pastel-next-title">ICON_CHANGE<span>次:</span></div><b class="mics-pastel-empty">予定なし</b></div>
+  </div>
+  </div>
+`.replaceAll('METRIC',metric).replaceAll('GAUGE','<cycle-gauge :actual="m.cycle_seconds" :target="m.target_cycle_seconds"></cycle-gauge>').replace(/ICON_([A-Z]+)/g,(_,name)=>icon(name.toLowerCase()));
  s=s.slice(0,start)+opening+'\n'+body+'\n</article>'+s.slice(end);
  const registration='components: { AppShell, StatusBadge, ChangeTags, DonutChart, ToastContainer },';
  if(s.split(registration).length!==2)throw Error('Local components registration changed');
