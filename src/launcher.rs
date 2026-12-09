@@ -15,7 +15,8 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.1";
+    const LAUNCHER_VERSION:&str="1.0.2";
+    const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
     #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -63,13 +64,14 @@ mod windows {
         }
     }
     fn publish_status(root:&Path,state:&State,phase:&str){
-        let value=json!({"launcher_version":LAUNCHER_VERSION,"launcher_label":format!("ml{LAUNCHER_VERSION}"),"core_version":state.active.version,"core_slot":state.active.name,"previous_core_version":state.previous.as_ref().map(|s|&s.version),"phase":phase});
+        let standby=state.previous.as_ref().filter(|s|s.version==state.active.version);
+        let value=json!({"both_cores_synced":standby.is_some(),"launcher_version":LAUNCHER_VERSION,"launcher_label":format!("ml{LAUNCHER_VERSION}"),"core_version":state.active.version,"core_slot":state.active.name,"previous_core_version":state.previous.as_ref().map(|s|&s.version),"phase":phase});
         let _=atomic(&root.join("data/launcher-status.json"),value.to_string().as_bytes());
     }
     fn persist(root:&Path,state:&State)->Result<(),String>{
         atomic(&root.join("data/core-state.json"),&serde_json::to_vec(state).map_err(err)?)
     }
-    fn validate_slot(root:&Path,s:&Slot)->bool{version(&s.version).is_some()&&slot_path(root,&s.name).is_ok_and(|p|p.is_file())}
+    fn validate_slot(root:&Path,s:&Slot)->bool{version(&s.version).is_some()&&slot_path(root,&s.name).is_ok_and(|p|binary_version(&p).ok().as_deref()==Some(s.version.as_str()))}
     fn binary_version(path:&Path)->Result<String,String>{
         let mut child=Command::new(path).arg("--core-version").creation_flags(NO_WINDOW).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(err)?;
         let started=Instant::now();
@@ -124,15 +126,49 @@ mod windows {
     fn matching(v:&Value,child:&Child,slot:&Slot)->bool{
         v["ok"]==true&&v["pid"].as_u64()==Some(child.id() as u64)&&v["version"].as_str()==Some(slot.version.as_str())
     }
-    fn safe_to_switch(child:&Child,slot:&Slot)->bool{
-        health().is_some_and(|v|matching(&v,child,slot)&&matches!(v["mode"].as_str(),Some("STANDBY"|"MIRROR_ONLY")))
+    fn switch_mode(child:&Child,slot:&Slot)->Option<String>{
+        let v=health()?;
+        if !matching(&v,child,slot){return None}
+        match v["mode"].as_str(){
+            Some("STANDBY"|"MIRROR_ONLY")=>v["mode"].as_str().map(str::to_owned),
+            Some("ACTIVE") if v["drain_supported"]==true=>Some("ACTIVE".into()),
+            _=>None
+        }
     }
-    fn wait_trial(root:&Path,child:&mut Child,slot:&Slot,token:&str)->bool{
+    // A healthy ACTIVE Core is never forcibly killed for an update.
+    // Its main loop closes Firebird and exits; the new PID obtains a fresh
+    // coordinator token with the same configured agent identity.
+    fn drain(root:&Path,child:&mut Child,slot:&Slot)->Result<bool,String>{
+        let Some(mode)=switch_mode(child,slot) else{return Ok(false)};
+        let request=root.join("data/core-drain.request");
+        if mode!="ACTIVE" && !health().is_some_and(|v|matching(&v,child,slot)&&v["drain_supported"]==true){
+            stop(child)?;return Ok(true)
+        }
+        atomic(&request,child.id().to_string().as_bytes())?;
+        let start=Instant::now();
+        while start.elapsed()<Duration::from_secs(120){
+            if let Some(_)=child.try_wait().map_err(err)?{
+                let _=fs::remove_file(&request);child.wait().map_err(err)?;return Ok(true)
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        let _=fs::remove_file(&request);
+        log(root,"CORE_DRAIN_TIMEOUT_KEEP_CURRENT");
+        Ok(false)
+    }
+    fn runtime_ready(v:&Value,child:&Child,slot:&Slot,require_active:bool)->bool{
+        matching(v,child,slot)&&match v["mode"].as_str(){
+            Some("ACTIVE")=>v["firebird_ok"]==true&&v["sync_status"]=="SYNCED"&&v["last_sync_at"].as_str().is_some(),
+            Some("STANDBY"|"MIRROR_ONLY")=>!require_active,
+            _=>false
+        }
+    }
+    fn wait_trial(root:&Path,child:&mut Child,slot:&Slot,token:&str,require_active:bool)->bool{
         let started=Instant::now();
         let ack=root.join(format!("data/core-presence-{token}"));
-        while started.elapsed()<Duration::from_secs(100){
+        while started.elapsed()<Duration::from_secs(180){
             if !matches!(child.try_wait(),Ok(None)){return false}
-            if health().is_some_and(|v|matching(&v,child,slot)&&matches!(v["mode"].as_str(),Some("STANDBY"|"MIRROR_ONLY"|"ACTIVE")))
+            if health().is_some_and(|v|runtime_ready(&v,child,slot,require_active))
                 &&fs::read_to_string(&ack).ok().as_deref()==Some(slot.version.as_str())
                 &&started.elapsed()>=Duration::from_secs(5){return true}
             thread::sleep(Duration::from_secs(1));
@@ -196,6 +232,22 @@ mod windows {
         fs::rename(&web_temp,&web_dest).map_err(err)?;
         Ok(candidate)
     }
+    fn mirror_inactive(root:&Path,state:&State)->Result<State,String>{
+        let source=slot_path(root,&state.active.name)?;
+        let target=Slot{name:alternate(&state.active.name).into(),version:state.active.version.clone()};
+        let dest=slot_path(root,&target.name)?;
+        // Copy the actual tested active binary, verify equality/version before
+        // atomic replace. The running slot is never modified.
+        let same=||->Result<bool,String>{Ok(Sha256::digest(fs::read(&source).map_err(err)?)==Sha256::digest(fs::read(&dest).map_err(err)?))};
+        if !same().unwrap_or(false){
+            let temp=dest.with_extension("mirror-new.exe");
+            fs::copy(&source,&temp).map_err(err)?;
+            if binary_version(&temp)?!=target.version||Sha256::digest(fs::read(&temp).map_err(err)?)!=Sha256::digest(fs::read(&source).map_err(err)?){let _=fs::remove_file(&temp);return Err("Core mirror verification failed".into())}
+            fs::rename(&temp,&dest).map_err(err)?;
+        }
+        let next=State{active:state.active.clone(),previous:Some(target)};
+        persist(root,&next)?;Ok(next)
+    }
     // Only when no Core is alive. Never request a Firebird lease. Existing
     // presence contract remains compatible; standby=false avoids advertising
     // an unavailable Core as a failover candidate.
@@ -232,6 +284,7 @@ mod windows {
         // Exclusive Windows file handle is automatically released on exit.
         let _lock=match fs::OpenOptions::new().create(true).read(true).write(true).share_mode(0).open(root.join("data/launcher.lock")){Ok(f)=>f,Err(e) if matches!(e.raw_os_error(),Some(32|33))=>return Ok(0),Err(e)=>return Err(err(e))};
         let job=Job::new()?;
+        let _=fs::remove_file(root.join("data/core-drain.request"));
         let mut state=load_state(&root)?;
         let mut child:Option<Child>=None;
         let mut failures=0u32;
@@ -246,17 +299,24 @@ mod windows {
         let mut last_phase=String::new();
         let mut next_health=Instant::now();
         let mut last_health=Instant::now();
+        let mut stable_since:Option<Instant>=None;
+        let mut mirror_retry=Instant::now();
+        let mut drain_retry=Instant::now();
         loop{
             if let Some(c)=child.as_mut(){
                 if Instant::now()>=next_health{
                     next_health=Instant::now()+Duration::from_secs(15);
-                    if health().is_some_and(|v|matching(&v,c,&state.active)){last_health=Instant::now();}
+                    if let Some(v)=health().filter(|v|matching(v,c,&state.active)){
+                        last_health=Instant::now();
+                        if runtime_ready(&v,c,&state.active,false){if stable_since.is_none(){stable_since=Some(Instant::now());}}
+                        else{stable_since=None;}
+                    }else{stable_since=None;}
                     if last_health.elapsed()>Duration::from_secs(120)&&start_at.elapsed()>Duration::from_secs(120){
                         log(&root,"CORE_LOCAL_HEALTH_TIMEOUT");stop(c)?;
                     }
                 }
                 if !matches!(c.try_wait(),Ok(None)){
-                    log(&root,"CORE_EXITED");let _=c.wait();child=None;
+                    log(&root,"CORE_EXITED");let _=c.wait();child=None;stable_since=None;
                     failures=if start_at.elapsed()>Duration::from_secs(120){1}else{failures.saturating_add(1)};
                     next_restart=Instant::now()+Duration::from_secs((5u64*failures as u64).min(60));
                 }
@@ -271,7 +331,7 @@ mod windows {
                         let failed=state.active.version.clone();
                         let restored=State{active:previous,previous:None};
                         persist(&root,&restored)?;state=restored;
-                        let _=fs::write(&blocked,&failed);log(&root,"CORE_RECOVERED_PREVIOUS");
+                        if state.active.version!=failed{let _=fs::write(&blocked,&failed);}log(&root,"CORE_RECOVERED_PREVIOUS");
                         failures=0;
                     }
                 }
@@ -293,9 +353,21 @@ mod windows {
                     Err(mpsc::TryRecvError::Empty)=>{}
                 }
             }
-            let wants_update=staged.is_some()||(downloading.is_none()&&(request.is_file()||Instant::now()>=next_check));
-            let can_switch=wants_update&&child.as_ref().map_or(true,|c|safe_to_switch(c,&state.active));
-            if downloading.is_none()&&staged.is_none()&&(request.is_file()||Instant::now()>=next_check)&&can_switch{
+            let mirrored=state.previous.as_ref().is_some_and(|s|s.version==state.active.version);
+            // Keep the old executable until the promoted Core has demonstrated
+            // five continuous minutes of runtime readiness, also after reboot.
+            if !mirrored&&stable_since.is_some_and(|t|t.elapsed()>=Duration::from_secs(STABLE_SECONDS))&&Instant::now()>=mirror_retry{
+                mirror_retry=Instant::now()+Duration::from_secs(60);
+                match mirror_inactive(&root,&state){
+                    Ok(next)=>{state=next;log(&root,"CORE_BOTH_SLOTS_SYNCED");last_phase.clear();}
+                    Err(e)=>log(&root,&format!("CORE_MIRROR_FAILED {e}")),
+                }
+            }
+            let probation=state.previous.as_ref().is_some_and(|s|s.version!=state.active.version);
+            // Download is independent of lease; never discard a rollback slot
+            // while the last promotion is still in probation.
+            let can_switch=!probation&&Instant::now()>=drain_retry&&child.as_ref().map_or(true,|c|switch_mode(c,&state.active).is_some());
+            if downloading.is_none()&&staged.is_none()&&(request.is_file()||Instant::now()>=next_check)&&!probation{
                 let _=fs::remove_file(&request);
                 next_check=Instant::now()+Duration::from_secs(21600);
                 let dir=root.clone();let installed=state.active.version.clone();let repair=child.is_none();let (tx,rx)=mpsc::channel();
@@ -309,15 +381,17 @@ mod windows {
                 if state.previous.is_some(){let next=State{active:state.active.clone(),previous:None};persist(&root,&next)?;state=next;}
                 match install(&root,&state,&update){
                     Ok(candidate)=>{
-                        if child.as_ref().is_some_and(|c|!safe_to_switch(c,&state.active)){staged=Some(update);}
+                        let require_active=child.as_ref().and_then(|c|switch_mode(c,&state.active)).as_deref()==Some("ACTIVE");
+                        let drained=match child.as_mut(){Some(c)=>drain(&root,c,&state.active)?,None=>true};
+                        if !drained{staged=Some(update);drain_retry=Instant::now()+Duration::from_secs(60);}
                         else{
-                            if let Some(c)=child.as_mut(){stop(c)?;}child=None;
+                            child=None;stable_since=None;
                             publish_status(&root,&state,"UPDATING");
-                            // The supervisor is still reachable even while Core is being swapped.
-                            let _=fallback_presence(&root,&state);
+                            // Do not announce an offline owner during an active handoff.
+                            // The candidate renews via the normal coordinator protocol.
                             let token=format!("{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
                             let mut trial=launch(&root,&job,&candidate,Some((&state.active.version,&token))).ok();
-                            let healthy=trial.as_mut().is_some_and(|c|wait_trial(&root,c,&candidate,&token));
+                            let healthy=trial.as_mut().is_some_and(|c|wait_trial(&root,c,&candidate,&token,require_active));
                             if healthy{
                                 let promoted=State{active:candidate.clone(),previous:Some(state.active.clone())};
                                 let marker=root.join(format!("data/core-promoted-{token}"));
@@ -336,7 +410,7 @@ mod windows {
                                             if p!=marker && p.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("core-promoted-")){let _=fs::remove_file(p);}
                                         }
                                     }
-                                    failures=0;start_at=Instant::now();last_health=start_at;
+                                    failures=0;start_at=Instant::now();last_health=start_at;stable_since=None;
                                     log(&root,"CORE_UPDATE_SUCCESS");
                                 }
                             }
@@ -353,7 +427,7 @@ mod windows {
                 }
             }
             let phase=if downloading.is_some(){"DOWNLOADING"}else if staged.is_some(){"STAGED"}else if child.is_some(){"RUNNING"}else{"RECOVERING"};
-            let status_key=format!("{}:{}:{}",state.active.version,state.active.name,phase);
+            let status_key=format!("{}:{}:{}:{:?}",state.active.version,state.active.name,phase,state.previous);
             if status_key!=last_phase{publish_status(&root,&state,phase);last_phase=status_key;}
             thread::sleep(Duration::from_secs(2));
         }
