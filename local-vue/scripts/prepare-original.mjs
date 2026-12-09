@@ -598,6 +598,6 @@ console.log('Prepared '+count+' original MICS Vue assets for local JSON and offl
       });
       return projectMicsSchedules(machines,raw,now)||raw;
     }
-`+anchor);
- writeFileSync(file,"import {projectMicsSchedules,parseMicsTime} from './mics-time-reference.js';\n"+source);
+`+`    function collectMachineEvents(m) {\n      return collectMachineEventsPhysical(m).map(ev=>({...ev,...sampleDisplayColors(ev)}));\n    }\n    function collectMachineEventsPhysical(m) {`);
+ writeFileSync(file,"import {sampleDisplayColors} from './schedule-core.js';\nimport {projectMicsSchedules,parseMicsTime} from './mics-time-reference.js';\n"+source);
 }
