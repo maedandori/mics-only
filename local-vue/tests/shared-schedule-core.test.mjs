@@ -86,3 +86,27 @@ test('packaged offline core resets offsets after an opposite setup kind',async()
  assert.deepEqual(actual.map(x=>x.r.start_at.slice(11,16)),['08:00','11:00','12:00','14:00']);
  assert.deepEqual(applyRepeatedChangeTimes(actual),actual);
 });
+
+
+test('canonical Worker projection is not shifted twice; offline fallback still calculates',async()=>{
+ const {makeScheduleView,attachScheduleView,viewScheduleAnnotations}=await import(pathToFileURL(resolve(root,'schedule-view.js')).href);
+ const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
+ const make=(i,mold_no,planned,start,forecast_source)=>({machine_no:19,sequence:i,order_no:'C'+i,mold_no,color:'white',product_name:'product',planned_start_at:'2026-12-09 '+planned+':00',start_at:'2026-12-09 '+start+':00',forecast_source});
+ const rows=[make(1,'M1','08:00','08:00'),make(2,'M2','09:00','09:40','cycle'),make(3,'M3','12:00','13:40','node_anchor')];
+ const original=structuredClone(rows);
+ const times=items=>items.map(x=>x.r.start_at.slice(11,16));
+ const items=viewScheduleAnnotations(original,cfg,undefined,true);
+ assert.deepEqual(items.map(x=>x.types),[[],['型替え'],['型替え']]);
+ assert.ok(attachScheduleView({rows},makeScheduleView(items,cfg,'unified-worker-v1')));
+ assert.deepEqual(times(viewScheduleAnnotations(rows,cfg,undefined,true)),['08:00','09:40','13:40']);
+ assert.deepEqual(times(viewScheduleAnnotations(rows,cfg,undefined,false)),['08:00','09:40','13:40']);
+ assert.ok(rows.every(r=>r._scheduleCore.source==='unified-worker-v1'));
+ const offline=original.map(r=>({...r,start_at:r.planned_start_at,forecast_source:undefined}));
+ assert.deepEqual(times(viewScheduleAnnotations(offline,cfg)),['08:00','09:00','13:00']);
+ const legacy=structuredClone(original);
+ assert.ok(attachScheduleView({rows:legacy},makeScheduleView(items,cfg,'legacy')));
+ assert.deepEqual(times(viewScheduleAnnotations(legacy,cfg,undefined,true)),times(items));
+ // Invalid row identity invalidates the whole cached view.
+ rows[2].order_no='changed';
+ assert.deepEqual(times(viewScheduleAnnotations(rows,cfg,undefined,true)),times(viewScheduleAnnotations(rows.map(({_scheduleCore,...r})=>r),cfg,undefined,true)));
+});
