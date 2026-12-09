@@ -10,3 +10,5 @@ The separate local all-machine product list remains unchanged; it is not the onl
 CI must verify native Chromium and Windows package before merge. Actual device/browser parity remains pending.
 
 - CI #62 failed on an unescaped string in the generated next-change classifier. Fixed quoting; retest required. Canonical snapshot updated to machine-control PR #198 head 2ee2413 (mold-before/after sample boundary); not deployed yet.
+
+- CI #64: native build and Chromium passed. Three regression failures were stale old sample expectations and pinned upstream hashes. Updated those to the verified upstream blobs, including sample entry/exit in next-plan behavior and explicit before/after tests. Full retest required.
