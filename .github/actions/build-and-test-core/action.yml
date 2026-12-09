@@ -92,6 +92,12 @@ runs:
     - name: Compile Windows EXEs
       shell: pwsh
       run: cargo build --release
+    - name: Validate bundled update helper (Windows PowerShell 5.1)
+      shell: powershell
+      run: |
+        $tokens=$null; $errors=$null
+        [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/component-update.ps1),[ref]$tokens,[ref]$errors)|Out-Null
+        if($errors.Count){$errors|Format-List;throw 'Component helper parser failed'}
     - name: Verify Windows launcher recovery and child lifetime
       shell: pwsh
       run: ./scripts/test-launcher.ps1
