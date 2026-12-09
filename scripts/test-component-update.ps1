@@ -40,6 +40,10 @@ try{
   $settings=Join-Path $repo 'settings-tauri/target/release/mics-only-settings.exe'
   Probe-Version $launcher '--launcher-version' '1.0.4'
   Probe-Version $settings '--settings-version' $ExpectedCore
+  # Wrong version must fail, rather than accepting an empty file or exit code alone.
+  $rejected=$false
+  try{Probe-Version $launcher '--launcher-version' '99.99.99'}catch{if($_.Exception.Message -match 'expected=99\.99\.99 actual=1\.0\.4 exit=0'){$rejected=$true}else{throw}}
+  if(!$rejected){throw 'Version probe accepted wrong EXE version'}
   if((Installed-SettingsVersion $settings) -ne $ExpectedCore){throw 'Built Settings PE version does not match release'}
   Write-Host 'COMPONENT_REAL_EXE_PROBES_OK'
  }
