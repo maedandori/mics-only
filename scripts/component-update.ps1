@@ -198,8 +198,7 @@ try{
  if($stage -and !$keepStage){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
  if($lock){$lock.Dispose()}
  # Only remove this exact generated helper, never the source or an arbitrary file.
- if($PSCommandPath -and (Split-Path -Parent $PSCommandPath) -ieq $data -and (Split-Path -Leaf $PSCommandPath) -match '^component-helper-[0-9]+-[0-9]+\.ps1
-){
+ if($PSCommandPath -and (Split-Path -Parent $PSCommandPath) -ieq $data -and (Split-Path -Leaf $PSCommandPath) -match '^component-helper-[0-9]+-[0-9]+\.ps1$'){
   Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
  }
 }
