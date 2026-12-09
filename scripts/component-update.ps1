@@ -78,10 +78,22 @@ function Download-VerifiedRelease($release,[string]$assetName,[string]$destinati
  if((Get-Item -LiteralPath $destination).Length -ne [long]$asset.size -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine ([string]$asset.digest).Substring(7)){throw 'Release SHA256/size mismatch'}
 }
 function Probe-Version([string]$path,[string]$flag,[string]$expected){
+ if($flag -notin @('--launcher-version','--settings-version')){throw 'Invalid component probe flag'}
+ if(!(Valid-Version $expected)){throw 'Invalid expected component version'}
  $out=Join-Path $stage ('probe-'+[guid]::NewGuid().ToString('N')+'.txt')
- $p=Start-Process -FilePath $path -ArgumentList $flag -RedirectStandardOutput $out -WindowStyle Hidden -PassThru
- if(-not $p.WaitForExit(10000)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;throw 'Version probe timed out'}
- if($p.ExitCode -ne 0 -or (Get-Content -LiteralPath $out -Raw).Trim() -cne $expected){throw 'Component version mismatch'}
+ $info=New-Object Diagnostics.ProcessStartInfo
+ $info.FileName=$path
+ $info.Arguments=$flag+'-file "'+$out+'"'
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$true
+ $p=New-Object Diagnostics.Process
+ $p.StartInfo=$info
+ try{
+  if(!$p.Start()){throw 'Version probe could not start'}
+  if(!$p.WaitForExit(10000)){try{$p.Kill();$p.WaitForExit()}catch{};throw ('Version probe timed out: '+(Split-Path -Leaf $path))}
+  $actual=if(Test-Path -LiteralPath $out -PathType Leaf){[IO.File]::ReadAllText($out).Trim()}else{'<no version file>'}
+  if($p.ExitCode -ne 0 -or $actual -cne $expected){throw ('Component version mismatch: '+(Split-Path -Leaf $path)+' expected='+$expected+' actual='+$actual+' exit='+$p.ExitCode)}
+ }finally{$p.Dispose();Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue}
 }
 function Replace-Component([string]$name){
  $dest=Join-Path $Root $name
