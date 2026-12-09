@@ -5,6 +5,7 @@ $launcher=$null
 try {
   Copy-Item target/release/mics-only.exe $root
   Copy-Item target/release/mics-core.exe (Join-Path $root 'mics-core-a.exe')
+  Copy-Item target/release/mics-core.exe (Join-Path $root 'mics-core-b.exe')
   $launcher=Start-Process (Join-Path $root 'mics-only.exe') -WorkingDirectory $root -PassThru
   # No INI: core must exit but supervisor must survive and retain its state.
   Start-Sleep -Seconds 8
@@ -12,6 +13,7 @@ try {
   if($launcher.HasExited){throw 'Launcher exited after a broken Core start'}
   $state=Get-Content (Join-Path $root 'data/core-state.json') -Raw | ConvertFrom-Json
   if($state.active.name -ne 'a'){throw 'Initial slot A not recorded'}
+  if($state.previous.name -ne 'b' -or $state.previous.version -ne $state.active.version){throw 'Identical initial slot B not recorded'}
   # Fix local config without any Firebird or network access; launcher should restart core.
   @'
 [mics]
@@ -32,7 +34,22 @@ interval_seconds=30
     Start-Sleep -Seconds 2
   }
   if(!$core -or !$core.ok -or $core.mode -ne 'MIRROR_ONLY' -or $core.version -ne $state.active.version){throw 'Core failed to recover without launcher restart'}
-  $coreId=[int]$core.pid
+  if(!$core.drain_supported){throw 'Cooperative drain capability not advertised'}
+  $oldCoreId=[int]$core.pid
+  # Wrong PID must not stop the healthy Core.
+  Set-Content (Join-Path $root 'data/core-drain.request') -Value '0' -Encoding ascii
+  Start-Sleep -Seconds 6
+  if(!(Get-Process -Id $oldCoreId -ErrorAction SilentlyContinue)){throw 'Wrong PID drained the Core'}
+  Set-Content (Join-Path $root 'data/core-drain.request') -Value "$oldCoreId" -Encoding ascii
+  $restarted=$null
+  for($i=0;$i -lt 40;$i++){
+    try{$candidate=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{$candidate=$null}
+    if($candidate -and $candidate.pid -ne $oldCoreId -and $candidate.mode -eq 'MIRROR_ONLY'){$restarted=$candidate;break}
+    Start-Sleep -Seconds 2
+  }
+  Remove-Item (Join-Path $root 'data/core-drain.request') -Force -ErrorAction SilentlyContinue
+  if(!$restarted -or (Get-Process -Id $oldCoreId -ErrorAction SilentlyContinue)){throw 'Cooperative drain did not exit before replacement'}
+  $coreId=[int]$restarted.pid
   Stop-Process -Id $launcher.Id -Force
   $launcher.WaitForExit()
   for($i=0;$i -lt 10;$i++){
