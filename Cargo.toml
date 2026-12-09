@@ -1,6 +1,6 @@
 [package]
 name = "mics-only"
-version = "0.2.87"
+version = "0.2.88"
 edition = "2021"
 autobins = false
 
