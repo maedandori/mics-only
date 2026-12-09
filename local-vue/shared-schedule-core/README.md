@@ -4,7 +4,7 @@ Machine-control is the canonical source. `upstream-lock.json` pins the five shar
 
 The local web remains fully offline at runtime, retains its existing 120-second live sample freshness guard, and has no remote dependency. The Rust agent's weekly JSON generator is not migrated by this change.
 
-Current pinned upstream commit: `a43864bc6cf03f37160d00696989b4abe091f676` (candidate Machine-control PR #200; not yet accepted main). Canonical Worker views marked `unified-worker-v1` retain projected times without adding repeated-change minutes again; offline and legacy views still calculate using the existing shared rules. The existing 120-second offline freshness guard stays in place. Release only after Web CI passes and all five pinned blobs match accepted main.
+Current pinned upstream commit: `1081f6e8dd0fecb56d6100d5856d86beb77243ea` (candidate Machine-control PR #200; not yet accepted main). Canonical Worker views marked `unified-worker-v1` retain projected times without adding repeated-change minutes again; offline and legacy views still calculate using the existing shared rules. The existing 120-second offline freshness guard stays in place. Release only after Web CI passes and all five pinned blobs match accepted main.
 
 ## Incident prevention — 2026-12-04 JST
 
@@ -13,3 +13,5 @@ PR #24 Web CI 47237726481: 32/33 tests passed; the pinned upstream Git blob test
 ## Incident follow-up — 2026-12-10 JST
 
 PR #38 Windows and Local Web CI runs 48415832630 / 48415832739 failed the existing pinned-blob assertion after the resin modules were copied without updating upstream-lock.json. The five actual local Git blobs have now been compared against the exact candidate upstream commit; the lock and README are updated together, with the assertion retained. Re-run both checks; do not release before PR #200 is accepted and parity is verified. Rust compilation and production verification are still pending.
+
+2026-12-10: same-mold stamp swap restricted to confirmed 丸穴; different mold retains next-stamp confirmation. Updated shared blobs and pin together for candidate PR #200.

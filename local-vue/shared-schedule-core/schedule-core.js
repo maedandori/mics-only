@@ -50,7 +50,11 @@ export function transitionTypes(previous,next){
  if(!moldChanged&&next.hasMold&&previous.partsNo&&next.partsNo&&previous.partsNo!==next.partsNo&&
     previous.resinCode&&next.resinCode&&previous.resinCode!==next.resinCode)types.push('樹脂替え');
  if(moldChanged){if(next.stamp)types.push('刻印確認');}
- else if(next.hasMold&&(previous.stamp||next.stamp)&&normalizeColorText(previous.stamp)!==normalizeColorText(next.stamp))types.push('刻印替え');
+ // Stamp swaps are possible only on the same physical mold confirmed as 丸穴.
+ // If one order omits the alias, the other confirmed 丸穴 label is sufficient;
+ // contradictory known aliases are already a mold change above.
+ else if(next.hasMold&&[previous.moldAlias,next.moldAlias].some(alias=>normalizeColorText(alias)==='丸穴')&&
+  (previous.stamp||next.stamp)&&normalizeColorText(previous.stamp)!==normalizeColorText(next.stamp))types.push('刻印替え');
  return types;
 }
 function describe(row,resolvers){
