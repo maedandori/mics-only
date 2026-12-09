@@ -3,6 +3,8 @@
 mod credentials;
 mod local_web;
 mod web_update;
+#[cfg(any(windows,test))]
+mod cleanup;
 mod schedule;
 mod change_schedule;
 mod materials;
