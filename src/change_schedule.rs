@@ -488,12 +488,24 @@ pub fn build_weekly_change_schedule(
             let cur_stamp = extract_stamp(row, alias_cfg);
             let cur_mold_alias = extract_mold_alias(row, alias_cfg);
 
-            let types = if let Some(ref pm) = prev_mold {
+            let mut types = if let Some(ref pm) = prev_mold {
                 detect_change_types(pm, &prev_color, row, &prev_stamp, &prev_mold_alias, alias_cfg)
             } else {
                 Vec::new()
             };
 
+            if !types.iter().any(|t|t=="型替え") {
+                if let Some(pr)=prev_row {
+                    let a=pr.get("parts_no").and_then(Value::as_str).unwrap_or("").trim();
+                    let b=row.get("parts_no").and_then(Value::as_str).unwrap_or("").trim();
+                    let before=pr.get("main_material_code").and_then(Value::as_str).unwrap_or("").trim();
+                    let after=row.get("main_material_code").and_then(Value::as_str).unwrap_or("").trim();
+                    if !a.is_empty()&&!b.is_empty()&&a!=b&&!before.is_empty()&&!after.is_empty()&&before!=after {
+                        let at=types.iter().position(|t|t=="刻印替え").unwrap_or(types.len());
+                        types.insert(at,"樹脂替え".into());
+                    }
+                }
+            }
             let p_mold = prev_mold.clone().unwrap_or_default();
             let p_row = prev_row;
             let p_mold_name = prev_mold_name.clone();
@@ -593,6 +605,8 @@ pub fn build_weekly_change_schedule(
                 "mold_no": mold_no,
                 "mold_name": row.get("mold_name").and_then(Value::as_str).unwrap_or(""),
                 "prev_color": p_color,
+                "prev_resin": p_row.and_then(|r|r.get("main_material_name")).and_then(Value::as_str).unwrap_or(""),
+                "cur_resin": row.get("main_material_name").and_then(Value::as_str).unwrap_or(""),
                 "cur_color": cur_color,
                 "prev_stamp": p_stamp,
                 "cur_stamp": cur_stamp,

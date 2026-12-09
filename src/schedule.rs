@@ -136,10 +136,12 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   let material_names=profile.map(|p|p.details.iter().map(|d|d.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
   let material_details=profile.map(|p|p.details.iter().map(|d|json!({"name":d.name,"percentage":d.percentage})).collect::<Vec<_>>()).unwrap_or_default();
   let part_weight_raw=profile.and_then(|p|p.part_weight_raw.clone());
+  let main_material=profile.and_then(|p|p.main_material.as_ref());
   if !material_names.is_empty(){mapped+=1;}
   out.push(json!({"machine_no":number,"sequence":sequence,"order_no":order,
    "parts_no":parts_no,"qty_plan":parse_plan_quantity(plan_raw),"qty_remaining":remaining.trim().parse::<i64>().ok().filter(|n|*n>=0),"material_names":material_names,
    "material_details":material_details,"part_weight_raw":part_weight_raw,
+   "main_material_code":main_material.map(|x|x.0.as_str()),"main_material_name":main_material.map(|x|x.1.as_str()),
    "product_name":product,"tool_entry_no":entry,"mold_no":mold_no,
    "mold_name":mold_name,"color":color,"start_at":normalize_time(&start)?,
    "end_at":if end.is_empty(){Value::Null}else{json!(normalize_time(&end)?)} }));
