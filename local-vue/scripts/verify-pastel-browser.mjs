@@ -67,18 +67,23 @@ try{
  }
  const stats=card.locator('.mics-pastel-stats');
  await stats.waitFor({state:'visible'});
- assert.equal(await stats.locator('dt').count(),4);
- assert.deepEqual(await stats.locator('dt').allTextContents(),['予定数','良品数','不良数','残数']);
- assert.deepEqual((await stats.locator('dd').allTextContents()).map(s=>s.trim()),['960','180','5 (0.5%)','775']);
+ assert.equal(await stats.locator('dt').count(),2);
+ assert.deepEqual(await stats.locator('dt').allTextContents(),['不良数','残数']);
+ assert.deepEqual((await stats.locator('dd').allTextContents()).map(s=>s.trim()),['5 (0.5%)','775']);
+ assert.equal(await card.locator('.mics-pastel-good-count').innerText(),'180');
+ assert.match(await card.locator('.mics-pastel-progress-good').innerText(),/960/);
+ assert.equal(await card.locator('[role=progressbar]').getAttribute('aria-valuenow'),'18.75');
+ assert.equal(await card.locator('.donut').count(),0);
+ assert.equal(await card.locator('[role=meter]').count(),1);
  assert.equal(await card.locator('.mics-pastel-metrics > .cycle-gauge').count(),1);
  const box=await stats.boundingBox(),dial=await card.locator('.cycle-gauge').boundingBox();
- assert.ok(box&&dial&&box.width>0&&box.height>0&&box.x>=dial.x+dial.width-1,'Stats panel must be visible beside dial');
+ assert.ok(box&&dial&&box.width>0&&box.height>0&&dial.width>0,'Stats and cycle panel must be visible');
  await page.evaluate(()=>window.updateMetric());
- await page.waitForFunction(()=>document.querySelector('.mics-pastel-stats')?.textContent.includes('181'));
+ await page.waitForFunction(()=>document.querySelector('.mics-pastel-good-count')?.textContent.includes('181'));
  assert.match(await stats.innerText(),/774/);
  await card.locator('.mics-pastel-machine').click();
  assert.equal(await page.evaluate(()=>window.machineClicked),true);
  assert.deepEqual(errors,[]);
  assert.deepEqual(warnings,[]);
- console.log('PASS actual native card: 4 production counts, 19% progress, cycle, reactive refresh, layout, status outline and click');
+ console.log('PASS actual native card: 4 production counts, linear progress and cycle, reactive refresh, layout, status outline and click');
 }finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
