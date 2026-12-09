@@ -8,3 +8,5 @@ The local countdown, cached JSON, SSE, Firebird read-only pipeline and independe
 Cloud-only account, note/photo and admin layout API controls are not ported; local CSS uses online defaults.
 The separate local all-machine product list remains unchanged; it is not the online full-schedule table.
 CI must verify native Chromium and Windows package before merge. Actual device/browser parity remains pending.
+
+- CI #62 failed on an unescaped string in the generated next-change classifier. Fixed quoting; retest required. Canonical snapshot updated to machine-control PR #198 head 2ee2413 (mold-before/after sample boundary); not deployed yet.
