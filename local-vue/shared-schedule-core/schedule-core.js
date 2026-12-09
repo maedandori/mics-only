@@ -1,7 +1,14 @@
 // Canonical, side-effect-free schedule transition engine shared by Worker and browser.
 import {buildColorRules,resolveColorRule,normalizeColorText} from './mics-color-match.js';
 export const normalizeMold=v=>normalizeColorText(v).replace(/[-_](?:BPP|[A-Z]{1,3}\d*)$/,'');
-export const isSample=row=>/サンプル|テスト|TEST/i.test([row?.color,row?.product_name,row?.mold_name].join(' ').normalize('NFKC'));
+const sampleFields=row=>[row?.color,row?.product_name,row?.mold_name,row?.parts_no];
+const sampleText=row=>sampleFields(row).join(' ').normalize('NFKC');
+// Real MICS sample orders may have a full product description ending in テスト,
+// with no mold or raw color. Keep discontinued test descriptions excluded.
+const productTrial=row=>{const name=normalizeColorText(row?.product_name);return !name.includes('廃番')&&(name.includes('テスト')||/\bTEST\b/i.test(String(row?.product_name??'').normalize('NFKC')));};
+const literalSample=row=>/サンプル|\bSAMPLE\b/i.test(sampleText(row))||productTrial(row)||sampleFields(row).some(v=>/^(?:テスト|TEST)$/i.test(normalizeColorText(v)));
+const sampleLabel=v=>normalizeColorText(v)==='サンプル'||normalizeColorText(v)==='SAMPLE';
+export const isSample=(row,resolvers)=>literalSample(row)||/テスト|TEST/i.test(sampleText(row))||Boolean(resolvers?.sample?.(row));
 export function matchScheduleAlias(value,groups=[]){
  const text=normalizeColorText(value), matches=[];
  for(const group of Array.isArray(groups)?groups:[]){
@@ -18,14 +25,19 @@ export function matchScheduleAlias(value,groups=[]){
  return matches.sort((a,b)=>b.token.length-a.token.length)[0]?.canonical||'';
 }
 export function scheduleResolvers(cfg={},rules=buildColorRules(cfg.color)){
+ const sampleRules=rules.filter(rule=>sampleLabel(rule.label));
+ const sampleGroups=[...(cfg.mold||[]),...(cfg.stamp||[])].filter(group=>sampleLabel(group?.canonical));
  return {
+  sample:row=>literalSample(row)||(sampleRules.length>0&&Boolean(resolveColorRule({...row,product_name:[row?.product_name,row?.mold_name,row?.parts_no].join(' ')},sampleRules)?.recognized))||(sampleGroups.length>0&&Boolean(matchScheduleAlias(sampleText(row),sampleGroups))),
   color:row=>resolveColorRule(row,rules)?.label||'',
   stamp:row=>matchScheduleAlias(row?.product_name,cfg.stamp),
   moldAlias:row=>matchScheduleAlias([row?.product_name,row?.mold_name].join(' '),cfg.mold)
  };
 }
 export function transitionTypes(previous,next){
- if(!previous?.mold||next.sample)return [];
+ // Sample orders are visible milestones, not inferred physical mold/color changes.
+ if(next.sample)return next.sampleEvent?['サンプル']:[];
+ if(!previous?.mold)return [];
  const types=[];
  const moldChanged=Boolean(next.mold&&(normalizeMold(previous.mold)!==normalizeMold(next.mold)||
   (previous.moldAlias&&next.moldAlias&&normalizeColorText(previous.moldAlias)!==normalizeColorText(next.moldAlias))));
@@ -36,8 +48,9 @@ export function transitionTypes(previous,next){
  return types;
 }
 function describe(row,resolvers){
- const sample=isSample(row);
- return {sample,mold:row?.mold_no||'',hasMold:Boolean(row?.mold_no),
+ const sampleEvent=literalSample(row)||Boolean(resolvers.sample?.(row));
+ const sample=sampleEvent||isSample(row);
+ return {sample,sampleEvent,mold:row?.mold_no||'',hasMold:Boolean(row?.mold_no),
   moldName:row?.mold_name||'',color:sample?'':resolvers.color(row),
   stamp:sample?'':resolvers.stamp(row),moldAlias:sample?'':resolvers.moldAlias(row)};
 }
@@ -48,9 +61,14 @@ export function detectScheduleChange(prevMold,prevColor,row,prevStamp,prevMoldAl
 // Input order is production order. Forecasting must not reorder transitions.
 export function annotateSchedule(rows,resolvers){
  let previous={mold:'',moldName:'',color:'',stamp:'',moldAlias:''};
+ let inSample=false;
  return (rows||[]).map(r=>{
   const current=describe(r,resolvers),p=previous;
   const types=transitionTypes(p,current);
+  // A consecutive sample run is one temporary color interval. Keep physical
+  // state intact for normal changes and Excel, but mark both display boundaries.
+  if(current.sampleEvent){if(inSample)types.length=0;inSample=true;}
+  else if(!current.sample&&inSample){types.push('サンプル終了');inSample=false;}
   if(!current.sample){
    previous={...p,color:current.color};
    if(current.hasMold)previous={...current};
@@ -59,6 +77,10 @@ export function annotateSchedule(rows,resolvers){
    curColor:current.color,prevStamp:p.stamp,curStamp:current.stamp,
    prevMoldAlias:p.moldAlias,curMoldAlias:current.moldAlias};
  });
+}
+// Display colors are separate from the physical color history consumed by Excel.
+export function sampleDisplayColors(item){
+ return {prevColor:item.types.includes('サンプル終了')?'サンプル':item.prevColor||'',curColor:item.types.includes('サンプル')?'サンプル':item.curColor||''};
 }
 export function sortSchedule(rows){
  return Array.isArray(rows)?[...rows].sort((a,b)=>String(a?.start_at||'').localeCompare(String(b?.start_at||''))||
