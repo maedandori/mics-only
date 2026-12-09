@@ -41,6 +41,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
           Copy-Item target/release/mics-core.exe release-package/mics-core-a.exe
+          Copy-Item target/release/mics-core.exe release-package/mics-core-b.exe
           Copy-Item settings-tauri/target/release/mics-only-settings.exe release-package/
           Copy-Item mics.ini.example release-package/
           Copy-Item README.md release-package/
@@ -51,7 +52,8 @@ jobs:
           Copy-Item target/release/mics-core.exe core-package/
           Copy-Item "www/vue-v${{ steps.core.outputs.version }}" core-package/www/ -Recurse
           Compress-Archive -Path core-package/* -DestinationPath dist/MICS-Core-Windows.zip -Force
-          if (!(Test-Path release-package/mics-core-a.exe)) { throw 'Missing initial Core A' }
+          if (!(Test-Path release-package/mics-core-a.exe) -or !(Test-Path release-package/mics-core-b.exe)) { throw 'Missing initial Core A/B' }
+          if ((Get-FileHash release-package/mics-core-a.exe -Algorithm SHA256).Hash -ne (Get-FileHash release-package/mics-core-b.exe -Algorithm SHA256).Hash) { throw 'Initial Core A/B differ' }
           if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
 
   build:
@@ -86,6 +88,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
           Copy-Item target/release/mics-core.exe release-package/mics-core-a.exe
+          Copy-Item target/release/mics-core.exe release-package/mics-core-b.exe
           Copy-Item settings-tauri/target/release/mics-only-settings.exe release-package/
           Copy-Item mics.ini.example release-package/
           Copy-Item README.md release-package/
@@ -96,7 +99,8 @@ jobs:
           Copy-Item target/release/mics-core.exe core-package/
           Copy-Item "www/vue-v${{ steps.core.outputs.version }}" core-package/www/ -Recurse
           Compress-Archive -Path core-package/* -DestinationPath dist/MICS-Core-Windows.zip -Force
-          if (!(Test-Path release-package/mics-core-a.exe)) { throw 'Missing initial Core A' }
+          if (!(Test-Path release-package/mics-core-a.exe) -or !(Test-Path release-package/mics-core-b.exe)) { throw 'Missing initial Core A/B' }
+          if ((Get-FileHash release-package/mics-core-a.exe -Algorithm SHA256).Hash -ne (Get-FileHash release-package/mics-core-b.exe -Algorithm SHA256).Hash) { throw 'Initial Core A/B differ' }
           if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
       - name: Check if release tag already exists
         id: check_tag
@@ -115,7 +119,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.core.outputs.version }}
-          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.1
+          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.2
           target_commitish: ${{ github.sha }}
           draft: false
           prerelease: false
