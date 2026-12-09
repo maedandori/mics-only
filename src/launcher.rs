@@ -105,7 +105,10 @@ mod windows {
             return Ok(s)
         }
         let slot=slot_path(root,"a")?;
-        let s=State{active:Slot{name:"a".into(),version:binary_version(&slot).unwrap_or_else(|_|"0.0.0".into())},previous:None};
+        let active=Slot{name:"a".into(),version:binary_version(&slot).unwrap_or_else(|_|"0.0.0".into())};
+        let b=Slot{name:"b".into(),version:active.version.clone()};
+        let previous=if validate_slot(root,&b)&&fs::read(&slot).ok().zip(fs::read(slot_path(root,"b")?).ok()).is_some_and(|(a,b)|Sha256::digest(a)==Sha256::digest(b)){Some(b)}else{None};
+        let s=State{active,previous};
         persist(root,&s)?;Ok(s)
     }
     fn launch(root:&Path,job:&Job,slot:&Slot,trial:Option<(&str,&str)>)->Result<Child,String>{
@@ -172,7 +175,7 @@ mod windows {
     }
     fn fresh_presence(root:&Path,child:&Child,slot:&Slot)->bool{
         fs::read(root.join("data/migration-presence.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())
-            .is_some_and(|v|v["ack"]==true&&v["pid"].as_u64()==Some(child.id() as u64)&&v["version"]==slot.version
+            .is_some_and(|v|v["ack"]==true&&v["pid"].as_u64()==Some(child.id() as u64)&&v["version"].as_str()==Some(slot.version.as_str())
                 &&v["ack_at_ms"].as_i64().is_some_and(|at|(0..=150_000).contains(&chrono::Utc::now().timestamp_millis().saturating_sub(at))))
     }
     fn wait_trial(root:&Path,child:&mut Child,slot:&Slot,token:&str,require_active:bool)->bool{
@@ -325,7 +328,7 @@ mod windows {
                         else{stable_since=None;}
                     }else{stable_since=None;}
                     let probation=state.previous.as_ref().is_some_and(|p|p.version!=state.active.version);
-                    if probation&&last_ready.elapsed()>Duration::from_secs(180){
+                    if probation&&version(&state.active.version).is_some_and(|v|v>=(0,2,85))&&last_ready.elapsed()>Duration::from_secs(180){
                         log(&root,"CORE_PROBATION_FAILED");
                         // This is recovery, not an ordinary update. Stop the
                         // failing candidate before restarting the known Core.
