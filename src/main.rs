@@ -543,7 +543,7 @@ fn remote_update_request(response:&Value,local:&local_web::LocalState){
     web_update::queue_remote(response);
     if response["update_requested"]!=true{return}
     let mode=local.mode.lock().ok().map(|s|s.clone()).unwrap_or_default();
-    let active_capable=env::var("MICS_LAUNCHER_VERSION").ok().is_some_and(|v|v.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().is_ok_and(|n|n.as_slice()>=[1,0,2].as_slice()));
+    let active_capable=env::var("MICS_LAUNCHER_VERSION").ok().is_some_and(|v|v.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().is_ok_and(|n|n.len()==3&&(n[0],n[1],n[2])>=(1,0,2)));
     if mode!="MIRROR_ONLY"&&mode!="STANDBY"&&!(mode=="ACTIVE"&&active_capable){return}
     if let Some(path)=core_data_path("core-update.request"){let _=fs::write(path,"admin");}
 }
