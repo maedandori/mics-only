@@ -50,14 +50,38 @@ interval_seconds=30
   Remove-Item (Join-Path $root 'data/core-drain.request') -Force -ErrorAction SilentlyContinue
   if(!$restarted -or (Get-Process -Id $oldCoreId -ErrorAction SilentlyContinue)){throw 'Cooperative drain did not exit before replacement'}
   $coreId=[int]$restarted.pid
+  $status=Get-Content (Join-Path $root 'data/launcher-status.json') -Raw | ConvertFrom-Json
+  if($status.launcher_pid -ne $launcher.Id -or $status.launcher_version -ne '1.0.3'){throw 'Launcher identity/version status missing'}
+  $shutdown=Join-Path $root 'data/launcher-drain.request'
+  Set-Content $shutdown -Value '0' -Encoding ascii
+  Start-Sleep -Seconds 4
+  if($launcher.HasExited){throw 'Wrong Launcher PID drained supervisor'}
+  Set-Content $shutdown -Value $launcher.Id -Encoding ascii
+  if(!$launcher.WaitForExit(125000)){throw 'Launcher did not drain cooperatively'}
+  if($launcher.ExitCode -ne 0){throw 'Launcher drain failed'}
+  for($i=0;$i -lt 10;$i++){
+    if(!(Get-Process -Id $coreId -ErrorAction SilentlyContinue)){break}
+    Start-Sleep -Seconds 1
+  }
+  if(Get-Process -Id $coreId -ErrorAction SilentlyContinue){throw 'Core survived launcher termination'}
+  # Preserve the original forced-crash job lifetime regression as well.
+  $launcher=Start-Process (Join-Path $root 'mics-only.exe') -WorkingDirectory $root -PassThru
+  $core=$null
+  for($i=0;$i -lt 35;$i++){
+    try{$h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{$h=$null}
+    if($h -and $h.ok -and $h.mode -eq 'MIRROR_ONLY' -and $h.pid -ne $coreId){$core=$h;break}
+    Start-Sleep -Seconds 2
+  }
+  if(!$core){throw 'Core did not recover after supervisor restart'}
+  $coreId=[int]$core.pid
   Stop-Process -Id $launcher.Id -Force
   $launcher.WaitForExit()
   for($i=0;$i -lt 10;$i++){
     if(!(Get-Process -Id $coreId -ErrorAction SilentlyContinue)){break}
     Start-Sleep -Seconds 1
   }
-  if(Get-Process -Id $coreId -ErrorAction SilentlyContinue){throw 'Core survived launcher termination'}
-  Write-Host 'Launcher crash recovery and child job lifetime verified'
+  if(Get-Process -Id $coreId -ErrorAction SilentlyContinue){throw 'Core survived forced launcher termination'}
+  Write-Host 'Launcher recovery, PID-scoped cooperative shutdown and child lifetime verified'
 }finally{
   if($launcher -and !$launcher.HasExited){Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue}
   Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue

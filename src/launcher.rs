@@ -17,7 +17,7 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.2";
+    const LAUNCHER_VERSION:&str="1.0.3";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
@@ -69,7 +69,7 @@ mod windows {
     fn publish_status(root:&Path,state:&State,phase:&str){
         let standby=state.previous.as_ref().filter(|s|s.version==state.active.version);
         let slot_version=|name:&str|if state.active.name==name{Some(state.active.version.as_str())}else{state.previous.as_ref().filter(|s|s.name==name).map(|s|s.version.as_str())};
-        let value=json!({"core_a_version":slot_version("a"),"core_b_version":slot_version("b"),"both_cores_synced":standby.is_some(),"launcher_version":LAUNCHER_VERSION,"launcher_label":format!("ml{LAUNCHER_VERSION}"),"core_version":state.active.version,"core_slot":state.active.name,"previous_core_version":state.previous.as_ref().map(|s|&s.version),"phase":phase});
+        let value=json!({"launcher_pid":std::process::id(),"core_a_version":slot_version("a"),"core_b_version":slot_version("b"),"both_cores_synced":standby.is_some(),"launcher_version":LAUNCHER_VERSION,"launcher_label":format!("ml{LAUNCHER_VERSION}"),"core_version":state.active.version,"core_slot":state.active.name,"previous_core_version":state.previous.as_ref().map(|s|&s.version),"phase":phase});
         let _=atomic(&root.join("data/launcher-status.json"),value.to_string().as_bytes());
     }
     fn persist(root:&Path,state:&State)->Result<(),String>{
@@ -293,6 +293,7 @@ mod windows {
         let root=exe.parent().ok_or("Launcher directory missing")?.to_owned();
         fs::create_dir_all(root.join("data")).map_err(err)?;
         let args:Vec<_>=env::args_os().skip(1).collect();
+        if args.len()==1&&args[0]=="--launcher-version"{println!("{LAUNCHER_VERSION}");return Ok(0)}
         if !args.is_empty(){
             let slot=if let Ok(bytes)=fs::read(root.join("data/core-state.json")){
                 let state:State=serde_json::from_slice(&bytes).map_err(err)?;state.active.name
@@ -324,6 +325,20 @@ mod windows {
         let mut drain_retry=Instant::now();
         let mut next_cleanup=Instant::now();
         loop{
+            // Only the exact running supervisor can be requested to exit. Never
+            // discard an in-progress Core trial or its retained rollback slot.
+            let shutdown=root.join("data/launcher-drain.request");
+            if fs::read_to_string(&shutdown).ok().is_some_and(|v|v.trim()==std::process::id().to_string())
+                &&downloading.is_none()&&staged.is_none()
+                &&!state.previous.as_ref().is_some_and(|p|p.version!=state.active.version){
+                let ready=match child.as_mut(){Some(c)=>drain(&root,c,&state.active)?,None=>true};
+                if ready{
+                    let _=fs::remove_file(&shutdown);
+                    publish_status(&root,&state,"STOPPED");
+                    log(&root,"LAUNCHER_DRAINED_FOR_UPDATE");
+                    return Ok(0)
+                }
+            }
             if let Some(c)=child.as_mut(){
                 if Instant::now()>=next_health{
                     next_health=Instant::now()+Duration::from_secs(15);

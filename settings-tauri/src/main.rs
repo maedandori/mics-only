@@ -10,6 +10,7 @@ const NO_WINDOW:u32=0x08000000;
 const RUN_KEY:&str=r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME:&str="MICS-Only-Agent";
 const BRIDGE:&str=include_str!("process.ps1");
+const COMPONENT_HELPER:&str=include_str!("../../scripts/component-update.ps1");
 #[derive(Clone,Serialize,Deserialize)]
 struct Form{
  enabled:bool,display_name:String,agent_id:String,host:String,port:String,database:String,user:String,
@@ -93,6 +94,10 @@ fn save(dir:&Path,f:&Form)->Result<(),String>{
 fn status()->Value{
  let mut out=ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build().get("http://127.0.0.1:8787/api/status").call().ok().and_then(|r|r.into_json::<Value>().ok()).filter(|v|v["ok"]==true).unwrap_or_else(||json!({"ok":false,"mode":"OFFLINE"}));
  if let Some(v)=root().ok().and_then(|d|fs::read(d.join("data/launcher-status.json")).ok()).and_then(|b|serde_json::from_slice::<Value>(&b).ok()){for key in ["launcher_version","core_slot","core_a_version","core_b_version","both_cores_synced","phase"]{out[key]=v[key].clone();}}
+ if let Ok(dir)=root(){
+  let w=fs::read(dir.join("data/web-active.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
+  out["web_version"]=w["current"].clone();
+ }
  out
 }
 #[tauri::command]
@@ -168,8 +173,34 @@ fn close_after_update(app:tauri::AppHandle,tracker:tauri::State<'_,Tracker>)->Re
 fn save_traffic_csv(csv:String)->Result<String,String>{if csv.len()>1_000_000{return Err("CSVが大きすぎます。".into())}let dir=root()?.join("data");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let path=dir.join("traffic-export.csv");fs::write(&path,format!("\u{feff}{csv}")).map_err(|e|e.to_string())?;Ok(path.display().to_string())}
 #[tauri::command]
 async fn traffic_stats(days:u64)->Result<Value,String>{tauri::async_runtime::spawn_blocking(move||traffic::snapshot(days)).await.map_err(|_|"通信統計を読み込めません。".into())}
+#[tauri::command]
+fn component_update(component:String)->Result<String,String>{
+ if !["all","launcher","settings","web"].contains(&component.as_str()){return Err("不明な更新対象です。".into())}
+ let dir=root()?;let data=dir.join("data");fs::create_dir_all(&data).map_err(|_|"更新フォルダーを作成できません。")?;
+ let id=format!("{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+ let script=data.join(format!("component-helper-{id}.ps1"));
+ fs::write(&script,COMPONENT_HELPER).map_err(|_|"更新プログラムを書き込めません。")?;
+ let child=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"]).arg(&script)
+ .arg("-Root").arg(&dir).arg("-Component").arg(component).arg("-RequestId").arg(&id)
+ .arg("-SettingsPid").arg(std::process::id().to_string()).arg("-CurrentSettings").arg(VERSION)
+ .current_dir(&dir).creation_flags(NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+ if child.is_err(){let _=fs::remove_file(script);return Err("更新を開始できません。".into())}
+ Ok(id)
+}
+#[tauri::command]
+fn component_update_status()->Result<Value,String>{
+ let dir=root()?;
+ Ok(fs::read(dir.join("data/component-update-status.json")).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_else(||json!({})))
+}
+#[tauri::command]
+fn component_close_settings(app:tauri::AppHandle,id:String)->Result<(),String>{
+ let s=component_update_status()?;
+ if s["id"].as_str()==Some(id.as_str())&&s["status"]=="waiting-settings"&&s["settings_pid"].as_u64()==Some(std::process::id() as u64){app.exit(0);Ok(())}
+ else{Err("設定の更新準備が完了していません。".into())}
+}
 fn main(){
- let result=tauri::Builder::default().manage(Tracker::default()).invoke_handler(tauri::generate_handler![traffic_stats,save_traffic_csv,load_settings,save_settings,agent_status,agent_action,connection_test,sync_aliases,inspect_sql,update_state,start_update,close_after_update]).run(tauri::generate_context!());
+ if env::args().nth(1).as_deref()==Some("--settings-version"){println!("{VERSION}");return}
+ let result=tauri::Builder::default().manage(Tracker::default()).invoke_handler(tauri::generate_handler![traffic_stats,save_traffic_csv,load_settings,save_settings,agent_status,agent_action,connection_test,sync_aliases,inspect_sql,update_state,start_update,close_after_update,component_update,component_update_status,component_close_settings]).run(tauri::generate_context!());
  if result.is_err(){if let Ok(dir)=root(){let _=fs::write(dir.join("mics-only-settings-startup.log"),"設定画面を起動できません。Microsoft Edge WebView2 Runtime を確認してください。\n");}}
 }
 #[cfg(test)]

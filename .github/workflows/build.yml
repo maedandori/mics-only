@@ -47,6 +47,8 @@ jobs:
           Copy-Item README.md release-package/
           Copy-Item www -Destination release-package/www -Recurse
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $v = '${{ steps.core.outputs.version }}'
+          @{launcher_version='1.0.3';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
           Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
           New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
           Copy-Item target/release/mics-core.exe core-package/
@@ -94,6 +96,8 @@ jobs:
           Copy-Item README.md release-package/
           Copy-Item www -Destination release-package/www -Recurse
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $v = '${{ steps.core.outputs.version }}'
+          @{launcher_version='1.0.3';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
           Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
           New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
           Copy-Item target/release/mics-core.exe core-package/
@@ -119,7 +123,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.core.outputs.version }}
-          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.2
+          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.3
           target_commitish: ${{ github.sha }}
           draft: false
           prerelease: false
