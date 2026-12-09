@@ -18,5 +18,15 @@ try{
 }catch{
  if($registered){Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue}
  Remove-Item -LiteralPath $helper -Force -ErrorAction SilentlyContinue
- try{[IO.File]::WriteAllText((Join-Path $data 'component-bootstrap-error.log'),$_.Exception.Message)}catch{}
+ try{
+  [IO.File]::WriteAllText((Join-Path $data 'component-bootstrap-error.log'),$_.Exception.Message)
+  $lock=[IO.File]::Open((Join-Path $data 'component-update.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+  try{
+   $status=Join-Path $data 'component-update-status.json'
+   $tmp=$status+'.'+$Id+'.tmp'
+   $value=@{id=$Id;component='all';status='failed';message=('Task Scheduler: '+$_.Exception.Message);settings_pid=0}|ConvertTo-Json -Compress
+   [IO.File]::WriteAllText($tmp,$value,(New-Object Text.UTF8Encoding($false)))
+   if(Test-Path -LiteralPath $status){[IO.File]::Replace($tmp,$status,($status+'.old'));Remove-Item -LiteralPath ($status+'.old') -Force -ErrorAction SilentlyContinue}else{[IO.File]::Move($tmp,$status)}
+  }finally{$lock.Dispose()}
+ }catch{}
 }finally{Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue}

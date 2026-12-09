@@ -121,6 +121,9 @@ runs:
         if($LASTEXITCODE -ne 0){throw 'Tauri tests failed'}
         cargo build --release --manifest-path settings-tauri/Cargo.toml
         if($LASTEXITCODE -ne 0){throw 'Tauri build failed'}
+    - name: Validate actual Launcher and Settings EXE version probes
+      shell: powershell
+      run: ./scripts/test-component-update.ps1 -VerifyBuiltExecutables -ExpectedCore '${{ steps.version.outputs.version }}'
     - name: Validate updater script syntax
       shell: pwsh
       run: |

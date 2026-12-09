@@ -13,7 +13,7 @@ $Root=[IO.Path]::GetFullPath($Root)
 $data=Join-Path $Root 'data'
 [IO.Directory]::CreateDirectory($data)|Out-Null
 $statusPath=Join-Path $data 'component-update-status.json'
-$lock=$null;$stage=$null;$keepStage=$false;$settingsClosed=$false;$bootstrap=$BootstrapCorePid -gt 0;$legacyStopped=$false;$oldLauncher=$null;$drainFile=$null
+$lock=$null;$stage=$null;$keepStage=$false;$settingsClosed=$false;$bootstrap=$BootstrapCorePid -gt 0;$legacyStopped=$false;$oldLauncher=$null;$drainFile=$null;$legacyBootstrap=$false
 function Set-UpdateStatus([string]$phase,[string]$message){
  try{
   $v=@{id=$RequestId;component=$Component;status=$phase;message=$message;settings_pid=$SettingsPid}|ConvertTo-Json -Compress
@@ -29,6 +29,21 @@ function Own-Processes([string]$name){
 }
 function LocalHealth {try{Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{$null}}
 function Valid-Version([string]$v){$v -match '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'}
+function Installed-SettingsVersion([string]$path){
+ if(!(Test-Path -LiteralPath $path -PathType Leaf)){return $null}
+ $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+ foreach($raw in @($info.ProductVersion,$info.FileVersion)){
+  # Only strip a fourth zero, not the patch number of a three-part version.
+  $v=([string]$raw).Trim()
+  if($v -match '^\d+\.\d+\.\d+\.0$'){$v=$v.Substring(0,$v.Length-2)}
+  if(Valid-Version $v){return $v}
+ }
+ return $null
+}
+function Needs-VersionUpdate([string]$installed,[string]$target){
+ if(!(Valid-Version $target)){throw 'Invalid target version'}
+ return !(Valid-Version $installed) -or [version]$installed -lt [version]$target
+}
 function Wait-OwnExit([int]$procId,[int]$seconds){
  for($i=0;$i -lt $seconds;$i++){
   if(-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)){return $true}
@@ -63,10 +78,22 @@ function Download-VerifiedRelease($release,[string]$assetName,[string]$destinati
  if((Get-Item -LiteralPath $destination).Length -ne [long]$asset.size -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine ([string]$asset.digest).Substring(7)){throw 'Release SHA256/size mismatch'}
 }
 function Probe-Version([string]$path,[string]$flag,[string]$expected){
+ if($flag -notin @('--launcher-version','--settings-version')){throw 'Invalid component probe flag'}
+ if(!(Valid-Version $expected)){throw 'Invalid expected component version'}
  $out=Join-Path $stage ('probe-'+[guid]::NewGuid().ToString('N')+'.txt')
- $p=Start-Process -FilePath $path -ArgumentList $flag -RedirectStandardOutput $out -WindowStyle Hidden -PassThru
- if(-not $p.WaitForExit(10000)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;throw 'Version probe timed out'}
- if($p.ExitCode -ne 0 -or (Get-Content -LiteralPath $out -Raw).Trim() -cne $expected){throw 'Component version mismatch'}
+ $info=New-Object Diagnostics.ProcessStartInfo
+ $info.FileName=$path
+ $info.Arguments=$flag+'-file "'+$out+'"'
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$true
+ $p=New-Object Diagnostics.Process
+ $p.StartInfo=$info
+ try{
+  if(!$p.Start()){throw 'Version probe could not start'}
+  if(!$p.WaitForExit(10000)){try{$p.Kill();$p.WaitForExit()}catch{};throw ('Version probe timed out: '+(Split-Path -Leaf $path))}
+  $actual=if(Test-Path -LiteralPath $out -PathType Leaf){[IO.File]::ReadAllText($out).Trim()}else{'<no version file>'}
+  if($p.ExitCode -ne 0 -or $actual -cne $expected){throw ('Component version mismatch: '+(Split-Path -Leaf $path)+' expected='+$expected+' actual='+$actual+' exit='+$p.ExitCode)}
+ }finally{$p.Dispose();Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue}
 }
 function Replace-Component([string]$name){
  $dest=Join-Path $Root $name
@@ -134,7 +161,15 @@ try{
  $updateLauncher=$Component -in @('all','launcher')
  $updateSettings=$Component -in @('all','settings')
  if($updateLauncher -and (Valid-Version $launchStatus.launcher_version) -and [version]$launchStatus.launcher_version -ge [version]$manifest.launcher_version){$updateLauncher=$false}
- if($updateSettings -and (Valid-Version $CurrentSettings) -and [version]$CurrentSettings -ge [version]$manifest.settings_version){$updateSettings=$false}
+ if($updateSettings){
+  $installedSettings=Installed-SettingsVersion (Join-Path $Root 'mics-only-settings.exe')
+  if(!$installedSettings -and (Valid-Version $CurrentSettings)){$installedSettings=$CurrentSettings}
+  if(!(Needs-VersionUpdate $installedSettings $manifest.settings_version)){$updateSettings=$false}
+  elseif($bootstrap -and !$installedSettings){
+   if((Get-FileHash -LiteralPath (Join-Path $Root 'mics-only-settings.exe')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $stage 'mics-only-settings.exe')).Hash){$updateSettings=$false}
+   else{throw 'Installed Settings version unavailable; cannot guarantee no downgrade'}
+  }
+ }
  if($updateLauncher){Probe-Version (Join-Path $stage 'mics-only.exe') '--launcher-version' $manifest.launcher_version}
  if($updateSettings){Probe-Version (Join-Path $stage 'mics-only-settings.exe') '--settings-version' $manifest.settings_version}
  # Do not interrupt a legacy supervisor; initial upgrade requires maintenance.
@@ -142,9 +177,14 @@ try{
  if($updateLauncher -and $launchers.Count -gt 1){throw 'Multiple Launcher processes; update deferred'}
  if(!$bootstrap -and $updateLauncher -and $launchers.Count -eq 1 -and ($launchStatus.launcher_pid -ne $launchers[0].ProcessId -or !(Valid-Version $launchStatus.launcher_version) -or [version]$launchStatus.launcher_version -lt [version]'1.0.3')){throw 'Legacy Launcher must be stopped during maintenance before this first upgrade'}
  if($bootstrap){
-  if(!$updateLauncher -or $launchers.Count -ne 1 -or $launchStatus.launcher_version -ne '1.0.2'){throw 'Legacy bootstrap state changed'}
-  # Older Settings cannot receive a close command. Defer safely if it is open.
-  if(@(Own-Processes 'mics-only-settings').Count){throw 'Close the old Settings window; automatic bootstrap will retry'}
+  $legacyBootstrap=$launchStatus.launcher_version -eq '1.0.2'
+  $cores=@(Own-Processes 'mics-core-a')+@(Own-Processes 'mics-core-b')
+  $h=LocalHealth
+  if($launchers.Count -ne 1 -or !(Valid-Version $launchStatus.launcher_version) -or [version]$launchStatus.launcher_version -lt [version]'1.0.2' -or (!$legacyBootstrap -and $launchStatus.launcher_pid -ne $launchers[0].ProcessId) -or $cores.Count -ne 1 -or $cores[0].ProcessId -ne $BootstrapCorePid -or $cores[0].ParentProcessId -ne $launchers[0].ProcessId -or !$h.ok -or $h.pid -ne $BootstrapCorePid -or $h.version -ne $BootstrapCoreVersion -or $launchStatus.phase -ne 'RUNNING' -or !$launchStatus.both_cores_synced -or $launchStatus.core_a_version -ne $BootstrapCoreVersion -or $launchStatus.core_b_version -ne $BootstrapCoreVersion){throw 'Automatic update requires healthy synchronized Core'}
+  # Do not close an operator's Settings window or lose unsaved changes.
+  if($updateSettings -and @(Own-Processes 'mics-only-settings').Count){
+   Set-UpdateStatus 'waiting-settings' 'Settingsを閉じると自動更新します。';return
+  }
  }
  if($updateSettings){
   $settings=@(Own-Processes 'mics-only-settings')
@@ -160,7 +200,7 @@ try{
   if($wasRunning){
    $h=LocalHealth;$wasActive=$h.mode -eq 'ACTIVE'
    if(!$h.ok -or $h.mode -notin @('ACTIVE','STANDBY','MIRROR_ONLY')){throw 'Core not ready; update deferred'}
-   if($bootstrap){
+   if($legacyBootstrap){
     $oldLauncher=$launchers[0]
     $cores=@(Own-Processes 'mics-core-a')+@(Own-Processes 'mics-core-b')
     $s=Read-JsonFile (Join-Path $data 'launcher-status.json')
@@ -201,7 +241,7 @@ try{
    $pidText=[string]$launchers[0].ProcessId
    $stream=[IO.File]::Open($shutdown,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
    try{$b=[Text.Encoding]::ASCII.GetBytes($pidText);$stream.Write($b,0,$b.Length)}finally{$stream.Dispose()}
-   try{if(!(Wait-OwnExit $launchers[0].ProcessId 180)){throw 'Launcher did not drain; update deferred'}}
+   try{if(!(Wait-OwnExit $launchers[0].ProcessId 300)){throw 'Launcher did not drain; update deferred'};$legacyStopped=$true}
    finally{if((Test-Path -LiteralPath $shutdown) -and (Get-Content -LiteralPath $shutdown -Raw).Trim() -eq $pidText){Remove-Item -LiteralPath $shutdown -Force -ErrorAction SilentlyContinue}}
    }
   }
@@ -215,13 +255,25 @@ try{
    }
   }catch{
    $keepStage=$true
-   if($candidate -and !$candidate.HasExited){Stop-Process -Id $candidate.Id -Force -ErrorAction SilentlyContinue;$null=$candidate.WaitForExit(15000)}
+   if($candidate -and !$candidate.HasExited){
+    # Never force-kill a candidate that may now own the Firebird lease.
+    $candidateStatus=Read-JsonFile (Join-Path $data 'launcher-status.json')
+    if($candidateStatus.launcher_pid -eq $candidate.Id){
+     $shutdown=Join-Path $data 'launcher-drain.request'
+     if(!(Test-Path -LiteralPath $shutdown)){
+      [IO.File]::WriteAllText($shutdown,[string]$candidate.Id)
+      try{$null=Wait-OwnExit $candidate.Id 180}finally{if((Test-Path -LiteralPath $shutdown) -and (Get-Content -LiteralPath $shutdown -Raw).Trim() -eq [string]$candidate.Id){Remove-Item -LiteralPath $shutdown -Force -ErrorAction SilentlyContinue}}
+     }
+    }
+    if(!$candidate.HasExited){throw 'Candidate still running; safe rollback deferred, backup retained'}
+   }
    Restore-Component 'mics-only.exe'
    if($wasRunning -and @(Own-Processes 'mics-only').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only.exe') -WorkingDirectory $Root;$legacyStopped=$false}
    throw
   }
  }
  if($updateSettings){
+  if(@(Own-Processes 'mics-only-settings').Count){Set-UpdateStatus 'waiting-settings' 'Settingsを閉じると自動更新します。';return}
   $candidate=$null
   try{
    Replace-Component 'mics-only-settings.exe'
@@ -238,7 +290,13 @@ try{
    throw
   }
  }
- if($Component -eq 'all'){
+ if($bootstrap){
+  $installed=Get-Item -LiteralPath (Join-Path $Root 'mics-only-settings.exe')
+  $finalLauncher=Read-JsonFile (Join-Path $data 'launcher-status.json')
+  $receipt=@{core_version=$BootstrapCoreVersion;launcher_version=$finalLauncher.launcher_version;settings_size=$installed.Length;settings_modified_filetime=$installed.LastWriteTimeUtc.ToFileTimeUtc()}|ConvertTo-Json -Compress
+  [IO.File]::WriteAllText((Join-Path $data 'component-auto-completed.json'),$receipt,(New-Object Text.UTF8Encoding($false)))
+  Set-UpdateStatus 'success' 'Launcher・Settings・Core A/B の確認が完了しました。'
+ }elseif($Component -eq 'all'){
   [IO.File]::WriteAllText((Join-Path $data 'core-update.request'),'settings-bundle')
   Set-UpdateStatus 'requested' 'Launcher・Settings の確認が完了しました。Core A/B 更新を要求しました。'
  }else{Set-UpdateStatus 'success' '更新が完了しました（最新版の場合は変更なし）。'}

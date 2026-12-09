@@ -17,7 +17,7 @@ fn semver(raw:&str)->Option<String>{
  Some(parts[..3].join("."))
 }
 fn probe(path:&Path)->Option<String>{
- let mut child=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command","[Diagnostics.FileVersionInfo]::GetVersionInfo($env:MICS_SETTINGS_EXE).ProductVersion"])
+ let mut child=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command","$v=[Diagnostics.FileVersionInfo]::GetVersionInfo($env:MICS_SETTINGS_EXE);if($v.ProductVersion -match '^\\d+\\.\\d+\\.\\d+(\\.0)?$'){$v.ProductVersion}else{$v.FileVersion}"])
  .env("MICS_SETTINGS_EXE",path).creation_flags(0x08000000).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
  let start=Instant::now();
  loop{
@@ -28,7 +28,7 @@ fn probe(path:&Path)->Option<String>{
   }
  }
 }
-fn settings_version(path:PathBuf)->Option<String>{
+pub(crate) fn settings_version(path:PathBuf)->Option<String>{
  let sig=signature(&path)?;
  let cache=SETTINGS.get_or_init(||Mutex::new(Probe::default()));
  let mut g=cache.lock().ok()?;

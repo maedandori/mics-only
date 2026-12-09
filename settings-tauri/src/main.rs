@@ -199,7 +199,16 @@ fn component_close_settings(app:tauri::AppHandle,id:String)->Result<(),String>{
  else{Err("設定の更新準備が完了していません。".into())}
 }
 fn main(){
- if env::args().nth(1).as_deref()==Some("--settings-version"){println!("{VERSION}");return}
+ let args:Vec<_>=env::args_os().skip(1).collect();
+ if args.len()==1&&args[0]=="--settings-version"{println!("{VERSION}");return}
+ // Do not initialize Tauri/WebView or access configuration for a version probe.
+ if args.first().is_some_and(|a|a=="--settings-version-file"){
+  use std::io::Write;
+  let result=if args.len()==2{
+   fs::OpenOptions::new().write(true).create_new(true).open(Path::new(&args[1])).and_then(|mut f|{f.write_all(VERSION.as_bytes())?;f.sync_all()})
+  }else{Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"version file path required"))};
+  std::process::exit(if result.is_ok(){0}else{2});
+ }
  let result=tauri::Builder::default().manage(Tracker::default()).invoke_handler(tauri::generate_handler![traffic_stats,save_traffic_csv,load_settings,save_settings,agent_status,agent_action,connection_test,sync_aliases,inspect_sql,update_state,start_update,close_after_update,component_update,component_update_status,component_close_settings]).run(tauri::generate_context!());
  if result.is_err(){if let Ok(dir)=root(){let _=fs::write(dir.join("mics-only-settings-startup.log"),"設定画面を起動できません。Microsoft Edge WebView2 Runtime を確認してください。\n");}}
 }
