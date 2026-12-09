@@ -512,6 +512,13 @@ fn core_data_path(name:&str)->Option<std::path::PathBuf>{
 fn core_trial_pending()->bool{
     env::var_os("MICS_TRIAL_OLD_VERSION").is_some()&&!env::var("MICS_TRIAL_TOKEN").ok().and_then(|t|core_data_path(&format!("core-promoted-{t}"))).is_some_and(|p|p.is_file())
 }
+// Launcher asks this exact PID to quiesce at a main-loop boundary. No
+// lease is released or transferred by file; the successor requests its own grant.
+fn core_drain_requested()->bool{
+    if env::var_os("MICS_SUPERVISED").is_none(){return false}
+    let Some(path)=core_data_path("core-drain.request") else{return false};
+    fs::read_to_string(path).ok().is_some_and(|v|v.trim()==std::process::id().to_string())
+}
 fn reported_core_version()->String{
     if core_trial_pending(){if let Ok(previous)=env::var("MICS_TRIAL_OLD_VERSION"){return previous}}
     env!("CARGO_PKG_VERSION").into()
@@ -536,7 +543,8 @@ fn remote_update_request(response:&Value,local:&local_web::LocalState){
     web_update::queue_remote(response);
     if response["update_requested"]!=true{return}
     let mode=local.mode.lock().ok().map(|s|s.clone()).unwrap_or_default();
-    if mode!="MIRROR_ONLY"&&mode!="STANDBY"{return}
+    let active_capable=env::var("MICS_LAUNCHER_VERSION").ok().is_some_and(|v|v.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().is_ok_and(|n|n.as_slice()>=[1,0,2].as_slice()));
+    if mode!="MIRROR_ONLY"&&mode!="STANDBY"&&!(mode=="ACTIVE"&&active_capable){return}
     if let Some(path)=core_data_path("core-update.request"){let _=fs::write(path,"admin");}
 }
 // Keep heartbeat independent of blocking Firebird reads. Commands are applied
@@ -725,6 +733,7 @@ fn run(c: Config) -> Result<(), String> {
         local.set_poll_interval(CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed));
         TEL_MODE.store(3,Ordering::Relaxed);
         loop {
+            if core_drain_requested(){return Ok(())}
             drain_presence(&presence_inbox,&local);
             let mirror_sec=CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed);
             local.set_poll_interval(mirror_sec);
@@ -774,6 +783,10 @@ fn run(c: Config) -> Result<(), String> {
     let presence_inbox=start_presence(&c,&coordinator_token,&local);
     let mut last_data_poll:Option<std::time::Instant>=None;
     loop {
+        if core_drain_requested(){
+            clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+            drop(firebird_conn.take());return Ok(())
+        }
         local.schedule_next_poll(None); // Current agent cycle is in progress.
         drain_presence(&presence_inbox,&local);
         polling.set_fast(CFG_PRODUCTION_SECONDS.load(Ordering::Relaxed));
@@ -853,6 +866,10 @@ fn run(c: Config) -> Result<(), String> {
                     Err(e) => {local.record_sync("READ_FAILED");eprintln!("MICS_READ_FAILED {e}");},
                 }
                 } // production_due
+                if core_drain_requested(){
+                    clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                    drop(firebird_conn.take());return Ok(())
+                }
                 if schedule_due{
                     // A valid coordinator lease is required before opening Firebird
                     // even for the local-only schedule cache.
@@ -879,6 +896,10 @@ fn run(c: Config) -> Result<(), String> {
                             }
                         }
                     }
+                }
+                if core_drain_requested(){
+                    clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                    drop(firebird_conn.take());return Ok(())
                 }
                 if material_due && matches!(acquire(&c,&coordinator_token),Ok(Some(ref grant)) if grant.epoch==lease.epoch){
                     materials_polled_at=Some(std::time::Instant::now());
