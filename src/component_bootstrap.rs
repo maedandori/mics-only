@@ -3,6 +3,7 @@
 //! kill-on-close Job Object; no elevation, no persistent task or service.
 use std::{fs,path::{Path,PathBuf},process::{Command,Stdio},os::windows::process::CommandExt,time::{Duration,SystemTime}};
 use serde_json::Value;
+use std::os::windows::fs::MetadataExt;
 const HELPER:&str=include_str!("../scripts/component-update.ps1");
 const START:&str=include_str!("../scripts/component-bootstrap-start.ps1");
 fn read(p:&Path)->Value{fs::read(p).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default()}
@@ -31,7 +32,8 @@ pub fn maybe_start(){
  // A successful verified bundle can also identify an EXE without version metadata.
  let receipt=read(&data.join("component-auto-completed.json"));
  if receipt["core_version"].as_str()==Some(core)&&receipt["launcher_version"].as_str()==Some(launcher.as_str())
- &&settings.is_none()&&receipt["settings_size"].as_u64()==fs::metadata(root.join("mics-only-settings.exe")).ok().map(|m|m.len()){return}
+ &&settings.is_none()&&fs::metadata(root.join("mics-only-settings.exe")).ok().is_some_and(|m|
+ receipt["settings_size"].as_u64()==Some(m.len())&&receipt["settings_modified_filetime"].as_u64()==Some(m.last_write_time())){return}
  if !ready(&read(&data.join("launcher-status.json")),&read(&data.join("migration-presence.json")),std::process::id(),env!("CARGO_PKG_VERSION"),chrono::Utc::now().timestamp_millis()){return}
  let retry=data.join(format!("component-bootstrap-attempt-{core}"));
  if fs::metadata(&retry).and_then(|m|m.modified()).ok().and_then(|t|SystemTime::now().duration_since(t).ok()).is_some_and(|d|d<Duration::from_secs(600)){return}
