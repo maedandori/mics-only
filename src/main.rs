@@ -3,6 +3,7 @@
 mod credentials;
 mod local_web;
 mod web_update;
+#[cfg(windows)] mod component_inventory;
 #[cfg(windows)] mod component_bootstrap;
 #[cfg(any(windows,test))]
 mod cleanup;
@@ -172,6 +173,10 @@ fn presence(c:&Config,coordinator_token:&str,alias_ack:Option<i64>)->Result<Valu
     payload["core_state"]=json!(if core_trial_pending(){"trial"}else{"running"});
     payload["core_phase"]=if core_trial_pending(){json!("UPDATING")}else{status["phase"].clone()};
     payload["previous_core_version"]=status["previous_core_version"].clone();
+    #[cfg(windows)]
+    if let Some(root)=env::current_exe().ok().and_then(|p|p.parent().map(std::path::Path::to_owned)){
+        payload["components"]=component_inventory::report(&status,&root);
+    }
  }
  if let Some(result)=cloud_socket::call("presence",&payload,None){
    match result{
