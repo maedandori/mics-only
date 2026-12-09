@@ -13,7 +13,7 @@ test('offline web uses the exact packaged shared core without network access',()
  const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
  const row=(mold_no,color,product_name='Product')=>({mold_no,color,product_name});
  const rows=[row('M1','WHITE'),row('M1-BPP','WHITE'),row('SAMPLE','BLACK','サンプル'),row('','BLACK'),row('M2','WHITE')];
- assert.deepEqual(common.annotateScheduleChanges(rows,cfg).map(x=>x.types),[[],[],[],['色替え'],['型替え','色替え']]);
+ assert.deepEqual(common.annotateScheduleChanges(rows,cfg).map(x=>x.types),[[],[],['サンプル'],['色替え','サンプル終了'],['型替え','色替え']]);
  assert.deepEqual(dry.dryingMaterials({material_names:['H-50','ABS']}),['ABS','H-50']);
 });
 

@@ -28,8 +28,9 @@ export function patchNextChange(root){
   ' for(let i=current.i+1;i<annotations.length;i++){',
   '  const item=annotations[i],r=item.r,t=time(r.planned_start_at||r.start_at),end=time(r.end_at);',
   '  const types=[...(item?.types||[])];',
+  "  if(i===current.i+1&&/生産調整|号機待ち|機械待ち|材料待ち|待機|生産休止/.test(r.product_name||''))return {row:r,hold:true,types:[],type:'',nextColor:'',between:0};",
   "  if(!types.length&&r.mold_no&&!/サンプル|テスト|TEST/i.test([r.product_name,r.mold_name,r.color].join(' ').normalize('NFKC'))&&norm(r.product_name)!==norm(cur.product_name||m.product_name))types.push('品番替え');",
-  '  if(types.length)return {types,type:types.join("・"),row:r,prevRow:i>0?annotations[i-1].r:cur,nextColor:item?.curColor||extractColor(r,cfg),between};',
+  '  if(types.length)return {types,type:types.join("・"),row:r,prevRow:i>0?annotations[i-1].r:cur,nextColor:types.includes("サンプル")?"サンプル":item?.curColor||extractColor(r,cfg),between};',
   '  if(Number.isFinite(t)&&Number.isFinite(end)&&end>t)between+=(end-t)/1000;',
   ' }',
   ' return null;',
@@ -48,7 +49,7 @@ export function patchNextChange(root){
  const newEta=[
   '  const forecastNow=Date.now();',
   '  const forecastEnd=forecastMicsEnd(m,forecastNow);',
-  '  if(change?.row&&forecastEnd!==null&&sampled&&forecastNow-sampled.getTime()<=120000){',
+  '  if(change?.row&&!change.hold&&forecastEnd!==null&&sampled&&forecastNow-sampled.getTime()<=120000){',
   '    changeAt=new Date(forecastEnd+Math.max(0,Number(change.between)||0)*1000);',
   '    changeSec=Math.max(0,(changeAt.getTime()-forecastNow)/1000);',
   '  }'].join('\n');
@@ -98,9 +99,9 @@ export function patchNextChange(root){
  s=s.slice(0,start)+block+s.slice(stop);
  save('js/dashboard-app.js',s);
  let components=read('js/components.js');
- components=once(components,"t === '刻印確認' ? 'stamp-check' : 'color'","t === '刻印確認' ? 'stamp-check' : (t === '品番替え' ? 'product' : 'color')",'product badge');
+ components=once(components,"t === '刻印確認' ? 'stamp-check' : 'color'","t === '刻印確認' ? 'stamp-check' : (t === '品番替え' ? 'product' : (['サンプル','サンプル終了'].includes(t) ? 'sample' : 'color'))",'product badge');
  save('js/components.js',components);
- save('css/tailwind-custom.css',read('css/tailwind-custom.css')+'\n.chg.product,.g-chg.product{background:#fef3c7;color:#92400e;border:1px solid #fbbf24;}\n');
+ save('css/tailwind-custom.css',read('css/tailwind-custom.css')+'\n .chg.product,.g-chg.product{background:#fef3c7;color:#92400e;border:1px solid #fbbf24;} .chg.sample,.g-chg.sample{background:#ede9fe;color:#6d28d9;border:1px solid #a78bfa;}\n');
 
  const compactCss=[
   '.mics-next-compact{font-size:12px;line-height:1.4;}',

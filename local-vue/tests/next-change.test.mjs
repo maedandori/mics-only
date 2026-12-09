@@ -82,5 +82,7 @@ test('machine cards count down every minute in JST using predicted or scheduled 
 test('offline classification preserves previous production mold through samples and missing mold numbers',()=>{
  const special={rows:[row(1,'A','Production','M1','WHITE',-60,60),row(2,'S','サンプル','SAMPLE','BLACK',60,90),row(3,'B','Next','M1','BLACK',90,120)]};
  const next=getNext({order_no:'A',mold_no:'M1',product_name:'Production'},special,cfg);
- assert.equal(next.row.order_no,'B');assert.deepEqual(next.types,['色替え']);
+ assert.equal(next.row.order_no,'S');assert.deepEqual(next.types,['サンプル']);
+ const after=getNext({order_no:'S',mold_no:'SAMPLE',product_name:'サンプル'},special,cfg);
+ assert.equal(after.row.order_no,'B');assert.deepEqual(after.types,['色替え','サンプル終了']);
 });
