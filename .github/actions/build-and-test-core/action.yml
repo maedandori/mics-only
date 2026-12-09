@@ -96,8 +96,12 @@ runs:
       shell: powershell
       run: |
         $tokens=$null; $errors=$null
-        [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/component-update.ps1),[ref]$tokens,[ref]$errors)|Out-Null
-        if($errors.Count){$errors|Format-List;throw 'Component helper parser failed'}
+        foreach($file in @('scripts/component-update.ps1','scripts/component-bootstrap-start.ps1','scripts/test-component-update.ps1')){
+          $tokens=$null; $errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){$errors|Format-List;throw "Component helper parser failed: $file"}
+        }
+        ./scripts/test-component-update.ps1
     - name: Verify Windows launcher recovery and child lifetime
       shell: pwsh
       run: ./scripts/test-launcher.ps1
