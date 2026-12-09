@@ -58,11 +58,54 @@ export function detectScheduleChange(prevMold,prevColor,row,prevStamp,prevMoldAl
  if(!row)return [];
  return transitionTypes({mold:prevMold,color:prevColor,stamp:prevStamp,moldAlias:prevMoldAlias},describe(row,resolvers));
 }
+// A sample row can lack a TOOL code even when it uses the next production mold.
+// Exact explicit mold codes take precedence. Otherwise compare normalized
+// product/mold names and exclusive model tokens (e.g. 140M vs TS-170M).
+// Never infer a change from a generic test name or a model shared by both sides.
+function sampleMoldSide(row,before,after){
+ const oldCode=normalizeMold(before?.mold_no),newCode=normalizeMold(after?.mold_no),code=normalizeMold(row?.mold_no);
+ if(!oldCode||!newCode||oldCode===newCode)return 'unknown';
+ if(code)return code===newCode?'after':code===oldCode?'before':'other';
+ const names=r=>[r?.product_name,r?.mold_name].map(v=>normalizeColorText(v).replace(/サンプル|テスト|SAMPLE|TEST/g,'')).filter(v=>v.length>=5);
+ const trial=names(row),old=names(before),next=names(after);
+ const exact=(a,b)=>a.some(x=>b.some(y=>x===y));
+ const oldExact=exact(trial,old),newExact=exact(trial,next);
+ if(oldExact||newExact)return oldExact===newExact?'unknown':newExact?'after':'before';
+ // Model tokens retain suffixes: 170M and 170ML must not be conflated.
+ const models=r=>new Set([r?.product_name,r?.mold_name].flatMap(v=>String(v??'').normalize('NFKC').toUpperCase().match(/(?:^|[^A-Z0-9])\d{2,4}[A-Z]{1,3}(?![A-Z0-9])/g)||[]).map(x=>x.replace(/^[^0-9]+/,'')));
+ const t=models(row),p=models(before),n=models(after);
+ const oldHit=[...t].some(x=>p.has(x)),newHit=[...t].some(x=>n.has(x));
+ if(oldHit===newHit)return 'unknown';
+ return newHit?'after':'before';
+}
+function relocateSampleMoldChanges(items,resolvers){
+ // Only move an already proven physical mold change at the sample exit.
+ // Preserve one change, do not synthesize a TOOL number or a second setup.
+ let begin=-1,previous=null,entryPrevious=null;
+ for(let i=0;i<items.length;i++){
+  const item=items[i];
+  if(item.types.includes('サンプル')){begin=i;entryPrevious=previous;continue;}
+  if(isSample(item.r,resolvers)){continue;}
+  if(item.types.includes('サンプル終了')&&begin>=0&&entryPrevious&&item.types.includes('型替え')){
+   const sides=items.slice(begin,i).map(x=>sampleMoldSide(x.r,entryPrevious.r,item.r));
+   if(sides[0]==='after'&&sides.every(x=>x==='after'||x==='unknown')){
+    const entry=items[begin];
+    entry.types=['型替え',...entry.types];
+    item.types=item.types.filter(t=>t!=='型替え');
+    item.prevMold=item.r.mold_no||item.prevMold;
+    item.prevMoldName=item.r.mold_name||item.prevMoldName;
+   }
+  }
+  begin=-1;entryPrevious=null;
+  if(item.r?.mold_no)previous=item;
+ }
+ return items;
+}
 // Input order is production order. Forecasting must not reorder transitions.
 export function annotateSchedule(rows,resolvers){
  let previous={mold:'',moldName:'',color:'',stamp:'',moldAlias:''};
  let inSample=false;
- return (rows||[]).map(r=>{
+ const items=(rows||[]).map(r=>{
   const current=describe(r,resolvers),p=previous;
   const types=transitionTypes(p,current);
   // A consecutive sample run is one temporary color interval. Keep physical
@@ -77,6 +120,7 @@ export function annotateSchedule(rows,resolvers){
    curColor:current.color,prevStamp:p.stamp,curStamp:current.stamp,
    prevMoldAlias:p.moldAlias,curMoldAlias:current.moldAlias};
  });
+ return relocateSampleMoldChanges(items,resolvers);
 }
 // Display colors are separate from the physical color history consumed by Excel.
 export function sampleDisplayColors(item){
