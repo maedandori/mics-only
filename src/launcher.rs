@@ -289,11 +289,20 @@ mod windows {
         ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build().post(&format!("{}/presence",endpoint.trim_end_matches('/'))).set("Authorization",&format!("Bearer {}",secret.coordinator_token)).send_json(body).ok().and_then(|r|r.into_json::<Value>().ok()).is_some_and(|r|r["update_requested"]==true)
     }
     pub fn run()->Result<i32,String>{
+        let args:Vec<_>=env::args_os().skip(1).collect();
+        if args.len()==1&&args[0]=="--launcher-version"{println!("{LAUNCHER_VERSION}");return Ok(0)}
+        // GUI subsystem processes cannot reliably write to redirected stdout.
+        // Probe before touching the installation, acquiring locks or starting Core.
+        if args.first().is_some_and(|a|a=="--launcher-version-file"){
+            if args.len()!=2{return Ok(2)}
+            let mut file=fs::OpenOptions::new().write(true).create_new(true).open(Path::new(&args[1])).map_err(err)?;
+            file.write_all(LAUNCHER_VERSION.as_bytes()).map_err(err)?;
+            file.sync_all().map_err(err)?;
+            return Ok(0)
+        }
         let exe=env::current_exe().map_err(err)?;
         let root=exe.parent().ok_or("Launcher directory missing")?.to_owned();
         fs::create_dir_all(root.join("data")).map_err(err)?;
-        let args:Vec<_>=env::args_os().skip(1).collect();
-        if args.len()==1&&args[0]=="--launcher-version"{println!("{LAUNCHER_VERSION}");return Ok(0)}
         if !args.is_empty(){
             let slot=if let Ok(bytes)=fs::read(root.join("data/core-state.json")){
                 let state:State=serde_json::from_slice(&bytes).map_err(err)?;state.active.name
