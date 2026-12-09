@@ -65,7 +65,8 @@ mod windows {
     }
     fn publish_status(root:&Path,state:&State,phase:&str){
         let standby=state.previous.as_ref().filter(|s|s.version==state.active.version);
-        let value=json!({"both_cores_synced":standby.is_some(),"launcher_version":LAUNCHER_VERSION,"launcher_label":format!("ml{LAUNCHER_VERSION}"),"core_version":state.active.version,"core_slot":state.active.name,"previous_core_version":state.previous.as_ref().map(|s|&s.version),"phase":phase});
+        let slot_version=|name:&str|if state.active.name==name{Some(state.active.version.as_str())}else{state.previous.as_ref().filter(|s|s.name==name).map(|s|s.version.as_str())};
+        let value=json!({"core_a_version":slot_version("a"),"core_b_version":slot_version("b"),"both_cores_synced":standby.is_some(),"launcher_version":LAUNCHER_VERSION,"launcher_label":format!("ml{LAUNCHER_VERSION}"),"core_version":state.active.version,"core_slot":state.active.name,"previous_core_version":state.previous.as_ref().map(|s|&s.version),"phase":phase});
         let _=atomic(&root.join("data/launcher-status.json"),value.to_string().as_bytes());
     }
     fn persist(root:&Path,state:&State)->Result<(),String>{
