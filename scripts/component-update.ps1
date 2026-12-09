@@ -1,4 +1,4 @@
-param(
+﻿param(
  [Parameter(Mandatory=$true)][string]$Root,
  [ValidateSet('all','launcher','settings','web')][string]$Component='all',
  [string]$RequestId='',
@@ -90,7 +90,7 @@ function Restore-Component([string]$name){
 }
 try{
  $lock=[IO.File]::Open((Join-Path $data 'component-update.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
- Set-UpdateStatus 'checking' 'Checking release'
+ Set-UpdateStatus 'checking' '最新版を確認中…'
  $headers=@{'User-Agent'='mics-component-updater';'Accept'='application/vnd.github+json'}
  if($Component -eq 'web'){
   $releases=Invoke-RestMethod -Uri 'https://api.github.com/repos/maedandori/mics-only/releases?per_page=50' -Headers $headers -TimeoutSec 30
@@ -102,13 +102,13 @@ try{
   $tmp=Join-Path $data ('web-local-'+[guid]::NewGuid().ToString('N')+'.tmp')
   [IO.File]::WriteAllText($tmp,(@{target=$target}|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
   try{[IO.File]::Move($tmp,$req)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
-  Set-UpdateStatus 'requested' "Web update requested: $target";return
+  Set-UpdateStatus 'requested' "Local Web 更新を要求しました：mw$target";return
  }
  $release=Invoke-RestMethod -Uri 'https://api.github.com/repos/maedandori/mics-only/releases/latest' -Headers $headers -TimeoutSec 30
  if($release.prerelease -or $release.tag_name -notmatch '^v\d+\.\d+\.\d+$'){throw 'Stable Core release required'}
  $stage=Join-Path $data ('component-stage-'+[guid]::NewGuid().ToString('N'))
  New-Item -ItemType Directory -Path $stage|Out-Null
- Set-UpdateStatus 'downloading' 'Downloading and verifying bundle'
+ Set-UpdateStatus 'downloading' '更新パッケージを取得・検証中…'
  $zip=Join-Path $stage 'bundle.zip'
  Download-VerifiedRelease $release 'MICS-Only-Launcher-Windows.zip' $zip
  Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -137,7 +137,7 @@ try{
   $settings=@(Own-Processes 'mics-only-settings')
   if($settings.Count -gt 1 -or ($settings.Count -eq 1 -and $settings[0].ProcessId -ne $SettingsPid)){throw 'Close Settings before updating'}
   if($settings.Count -eq 1){
-   Set-UpdateStatus 'waiting-settings' 'Settings must close to install verified update'
+   Set-UpdateStatus 'waiting-settings' '検証が完了しました。設定画面を閉じて更新します。'
    if(!(Wait-OwnExit $SettingsPid 120)){throw 'Settings still open'}
    $settingsClosed=$true
   }
@@ -189,8 +189,8 @@ try{
  }
  if($Component -eq 'all'){
   [IO.File]::WriteAllText((Join-Path $data 'core-update.request'),'settings-bundle')
-  Set-UpdateStatus 'requested' 'Launcher/Settings checked; Core update requested'
- }else{Set-UpdateStatus 'success' 'Component update completed or already current'}
+  Set-UpdateStatus 'requested' 'Launcher・Settings の確認が完了しました。Core A/B 更新を要求しました。'
+ }else{Set-UpdateStatus 'success' '更新が完了しました（最新版の場合は変更なし）。'}
 }catch{
  if($lock){Set-UpdateStatus 'failed' $_.Exception.Message}
  if($settingsClosed){try{if(@(Own-Processes 'mics-only-settings').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only-settings.exe') -WorkingDirectory $Root}}catch{}}
