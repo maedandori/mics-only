@@ -3,20 +3,23 @@
  [ValidateSet('all','launcher','settings','web')][string]$Component='all',
  [string]$RequestId='',
  [int]$SettingsPid=0,
- [string]$CurrentSettings=''
+ [string]$CurrentSettings='',
+ [int]$BootstrapCorePid=0,
+ [string]$BootstrapCoreVersion='',
+ [string]$BootstrapTask=''
 )
 $ErrorActionPreference='Stop'
 $Root=[IO.Path]::GetFullPath($Root)
 $data=Join-Path $Root 'data'
 [IO.Directory]::CreateDirectory($data)|Out-Null
 $statusPath=Join-Path $data 'component-update-status.json'
-$lock=$null;$stage=$null;$keepStage=$false;$settingsClosed=$false
+$lock=$null;$stage=$null;$keepStage=$false;$settingsClosed=$false;$bootstrap=$BootstrapCorePid -gt 0;$legacyStopped=$false;$oldLauncher=$null;$drainFile=$null
 function Set-UpdateStatus([string]$phase,[string]$message){
  try{
   $v=@{id=$RequestId;component=$Component;status=$phase;message=$message;settings_pid=$SettingsPid}|ConvertTo-Json -Compress
   $tmp=$statusPath+'.tmp'
   [IO.File]::WriteAllText($tmp,$v,(New-Object Text.UTF8Encoding($false)))
-  if(Test-Path -LiteralPath $statusPath){[IO.File]::Replace($tmp,$statusPath,$null)}else{[IO.File]::Move($tmp,$statusPath)}
+  if(Test-Path -LiteralPath $statusPath){[IO.File]::Replace($tmp,$statusPath,($statusPath+'.old'));Remove-Item -LiteralPath ($statusPath+'.old') -Force -ErrorAction SilentlyContinue}else{[IO.File]::Move($tmp,$statusPath)}
  }catch{}
 }
 function Read-JsonFile([string]$path){try{Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json}catch{$null}}
@@ -76,7 +79,7 @@ function Replace-Component([string]$name){
  Copy-Item -LiteralPath $source -Destination $tmp -ErrorAction Stop
  try{
   if((Get-FileHash -LiteralPath $tmp).Hash -ne (Get-FileHash -LiteralPath $source).Hash){throw 'Component copy mismatch'}
-  [IO.File]::Replace($tmp,$dest,$null)
+  [IO.File]::Replace($tmp,$dest,(Join-Path $stage ($name+'.swap')))
  }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
 }
 function Restore-Component([string]$name){
@@ -86,7 +89,7 @@ function Restore-Component([string]$name){
  $tmp=Join-Path $Root ($name+'.component-restore')
  if(Test-Path -LiteralPath $tmp){throw 'Existing rollback file'}
  Copy-Item -LiteralPath $backup -Destination $tmp
- [IO.File]::Replace($tmp,$dest,$null)
+ [IO.File]::Replace($tmp,$dest,(Join-Path $stage ($name+'.failed')))
 }
 try{
  $lock=[IO.File]::Open((Join-Path $data 'component-update.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
@@ -104,7 +107,11 @@ try{
   try{[IO.File]::Move($tmp,$req)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
   Set-UpdateStatus 'requested' "Local Web 更新を要求しました：mw$target";return
  }
- $release=Invoke-RestMethod -Uri 'https://api.github.com/repos/maedandori/mics-only/releases/latest' -Headers $headers -TimeoutSec 30
+ if($bootstrap){
+  if($Component -ne 'all' -or !(Valid-Version $BootstrapCoreVersion) -or $RequestId -notmatch '^[0-9]+-[0-9]+$' -or $BootstrapTask -cne "MICS-Component-Bootstrap-$RequestId"){throw 'Invalid bootstrap parameters'}
+  $release=Invoke-RestMethod -Uri ("https://api.github.com/repos/maedandori/mics-only/releases/tags/v"+$BootstrapCoreVersion) -Headers $headers -TimeoutSec 30
+  if($release.tag_name -cne ('v'+$BootstrapCoreVersion)){throw 'Bootstrap release mismatch'}
+ }else{$release=Invoke-RestMethod -Uri 'https://api.github.com/repos/maedandori/mics-only/releases/latest' -Headers $headers -TimeoutSec 30}
  if($release.prerelease -or $release.tag_name -notmatch '^v\d+\.\d+\.\d+$'){throw 'Stable Core release required'}
  $stage=Join-Path $data ('component-stage-'+[guid]::NewGuid().ToString('N'))
  New-Item -ItemType Directory -Path $stage|Out-Null
@@ -132,7 +139,12 @@ try{
  # Do not interrupt a legacy supervisor; initial upgrade requires maintenance.
  $launchers=@(Own-Processes 'mics-only')
  if($updateLauncher -and $launchers.Count -gt 1){throw 'Multiple Launcher processes; update deferred'}
- if($updateLauncher -and $launchers.Count -eq 1 -and ($launchStatus.launcher_pid -ne $launchers[0].ProcessId -or !(Valid-Version $launchStatus.launcher_version) -or [version]$launchStatus.launcher_version -lt [version]'1.0.3')){throw 'Legacy Launcher must be stopped during maintenance before this first upgrade'}
+ if(!$bootstrap -and $updateLauncher -and $launchers.Count -eq 1 -and ($launchStatus.launcher_pid -ne $launchers[0].ProcessId -or !(Valid-Version $launchStatus.launcher_version) -or [version]$launchStatus.launcher_version -lt [version]'1.0.3')){throw 'Legacy Launcher must be stopped during maintenance before this first upgrade'}
+ if($bootstrap){
+  if(!$updateLauncher -or $launchers.Count -ne 1 -or $launchStatus.launcher_version -ne '1.0.2'){throw 'Legacy bootstrap state changed'}
+  # Older Settings cannot receive a close command. Defer safely if it is open.
+  if(@(Own-Processes 'mics-only-settings').Count){throw 'Close the old Settings window; automatic bootstrap will retry'}
+ }
  if($updateSettings){
   $settings=@(Own-Processes 'mics-only-settings')
   if($settings.Count -gt 1 -or ($settings.Count -eq 1 -and $settings[0].ProcessId -ne $SettingsPid)){throw 'Close Settings before updating'}
@@ -147,12 +159,43 @@ try{
   if($wasRunning){
    $h=LocalHealth;$wasActive=$h.mode -eq 'ACTIVE'
    if(!$h.ok -or $h.mode -notin @('ACTIVE','STANDBY','MIRROR_ONLY')){throw 'Core not ready; update deferred'}
+   if($bootstrap){
+    $oldLauncher=$launchers[0]
+    $cores=@(Own-Processes 'mics-core-a')+@(Own-Processes 'mics-core-b')
+    $s=Read-JsonFile (Join-Path $data 'launcher-status.json')
+    if($cores.Count -ne 1 -or $cores[0].ProcessId -ne $BootstrapCorePid -or $cores[0].ParentProcessId -ne $oldLauncher.ProcessId -or $h.pid -ne $BootstrapCorePid -or $h.version -ne $BootstrapCoreVersion -or $s.launcher_version -ne '1.0.2' -or $s.phase -ne 'RUNNING' -or !$s.both_cores_synced -or $s.core_a_version -ne $BootstrapCoreVersion -or $s.core_b_version -ne $BootstrapCoreVersion){throw 'Bootstrap requires a healthy synchronized Core'}
+    $drainFile=Join-Path $data 'component-bootstrap-drain.json'
+    $ackFile=Join-Path $data 'component-bootstrap-drained.json'
+    $request=@{id=$RequestId;core_pid=$BootstrapCorePid;launcher_pid=[int]$oldLauncher.ProcessId}|ConvertTo-Json -Compress
+    $tmp=$drainFile+'.'+$RequestId+'.tmp'
+    [IO.File]::WriteAllText($tmp,$request,(New-Object Text.UTF8Encoding($false)))
+    try{[IO.File]::Move($tmp,$drainFile)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+    $drained=$false
+    for($i=0;$i -lt 120;$i++){
+     $ack=Read-JsonFile $ackFile
+     if($ack.id -ceq $RequestId -and $ack.core_pid -eq $BootstrapCorePid -and $ack.launcher_pid -eq $oldLauncher.ProcessId){$drained=$true;break}
+     if(-not (Get-Process -Id $BootstrapCorePid -ErrorAction SilentlyContinue)){break}
+     Start-Sleep -Seconds 1
+    }
+    if(!$drained){throw 'Core did not acknowledge safe Firebird shutdown'}
+    # Revalidate exact installation, process identity and request immediately.
+    $current=@(Own-Processes 'mics-only')
+    $cores=@(Own-Processes 'mics-core-a')+@(Own-Processes 'mics-core-b')
+    if($current.Count -ne 1 -or $current[0].ProcessId -ne $oldLauncher.ProcessId -or $current[0].CreationDate -ne $oldLauncher.CreationDate -or $cores.Count -ne 1 -or $cores[0].ProcessId -ne $BootstrapCorePid -or $cores[0].ParentProcessId -ne $oldLauncher.ProcessId){throw 'Bootstrap process identity changed'}
+    if(@(Own-Processes 'mics-only-settings').Count){throw 'Settings reopened; bootstrap deferred'}
+    # The legacy supervisor has no cooperative shutdown command. Terminate it
+    # ONLY after the new Core has closed Firebird and stopped issuing queries.
+    Stop-Process -Id $oldLauncher.ProcessId -Force -ErrorAction Stop
+    $legacyStopped=$true
+    if(!(Wait-OwnExit $oldLauncher.ProcessId 15) -or !(Wait-OwnExit $BootstrapCorePid 15)){throw 'Legacy processes did not exit'}
+   }else{
    $shutdown=Join-Path $data 'launcher-drain.request'
    $pidText=[string]$launchers[0].ProcessId
    $stream=[IO.File]::Open($shutdown,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
    try{$b=[Text.Encoding]::ASCII.GetBytes($pidText);$stream.Write($b,0,$b.Length)}finally{$stream.Dispose()}
    try{if(!(Wait-OwnExit $launchers[0].ProcessId 180)){throw 'Launcher did not drain; update deferred'}}
    finally{if((Test-Path -LiteralPath $shutdown) -and (Get-Content -LiteralPath $shutdown -Raw).Trim() -eq $pidText){Remove-Item -LiteralPath $shutdown -Force -ErrorAction SilentlyContinue}}
+   }
   }
   if(@(Own-Processes 'mics-core-a').Count -or @(Own-Processes 'mics-core-b').Count -or @(Own-Processes 'mics-only').Count){throw 'Old Core/Launcher still running; update deferred'}
   $candidate=$null
@@ -166,7 +209,7 @@ try{
    $keepStage=$true
    if($candidate -and !$candidate.HasExited){Stop-Process -Id $candidate.Id -Force -ErrorAction SilentlyContinue;$null=$candidate.WaitForExit(15000)}
    Restore-Component 'mics-only.exe'
-   if($wasRunning -and @(Own-Processes 'mics-only').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only.exe') -WorkingDirectory $Root}
+   if($wasRunning -and @(Own-Processes 'mics-only').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only.exe') -WorkingDirectory $Root;$legacyStopped=$false}
    throw
   }
  }
@@ -193,8 +236,17 @@ try{
  }else{Set-UpdateStatus 'success' '更新が完了しました（最新版の場合は変更なし）。'}
 }catch{
  if($lock){Set-UpdateStatus 'failed' $_.Exception.Message}
+ if($legacyStopped){try{if(@(Own-Processes 'mics-only').Count -eq 0 -and @(Own-Processes 'mics-core-a').Count -eq 0 -and @(Own-Processes 'mics-core-b').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only.exe') -WorkingDirectory $Root}}catch{}}
+
  if($settingsClosed){try{if(@(Own-Processes 'mics-only-settings').Count -eq 0){Start-Process -FilePath (Join-Path $Root 'mics-only-settings.exe') -WorkingDirectory $Root}}catch{}}
 }finally{
+ if($bootstrap -and $drainFile){
+  $owned=Read-JsonFile $drainFile
+  if($owned.id -ceq $RequestId){Remove-Item -LiteralPath $drainFile -Force -ErrorAction SilentlyContinue}
+  $ackFile=Join-Path $data 'component-bootstrap-drained.json';$ack=Read-JsonFile $ackFile
+  if($ack.id -ceq $RequestId){Remove-Item -LiteralPath $ackFile -Force -ErrorAction SilentlyContinue}
+ }
+ if($bootstrap -and $BootstrapTask -ceq "MICS-Component-Bootstrap-$RequestId"){Unregister-ScheduledTask -TaskName $BootstrapTask -Confirm:$false -ErrorAction SilentlyContinue}
  if($stage -and !$keepStage){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
  if($lock){$lock.Dispose()}
  # Only remove this exact generated helper, never the source or an arbitrary file.
