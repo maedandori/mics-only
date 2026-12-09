@@ -17,8 +17,8 @@ pub(crate) fn record(op:&str,key:&str,n:u64){
   if fs::create_dir_all(&dir).is_err(){return}
   if let Ok(entries)=fs::read_dir(&dir){for e in entries.flatten(){
    let name=e.file_name();let name=name.to_string_lossy();
-   if let Some(h)=name.split('-').next().and_then(|s|s.parse::<i64>().ok()){
-    if h<now-24*30{let _=fs::remove_file(e.path());}
+   if let Some((h,pid))=name.strip_suffix(".log").and_then(|s|s.split_once('-')){
+    if h.parse::<i64>().is_ok_and(|h|h<now-24*30)&&pid.parse::<u32>().is_ok()&&e.file_type().is_ok_and(|t|t.is_file()&&!t.is_symlink()){let _=fs::remove_file(e.path());}
    }
   }}
   *last=now;

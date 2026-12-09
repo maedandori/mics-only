@@ -92,7 +92,7 @@ fn save(dir:&Path,f:&Form)->Result<(),String>{
 }
 fn status()->Value{
  let mut out=ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build().get("http://127.0.0.1:8787/api/status").call().ok().and_then(|r|r.into_json::<Value>().ok()).filter(|v|v["ok"]==true).unwrap_or_else(||json!({"ok":false,"mode":"OFFLINE"}));
- if let Some(v)=root().ok().and_then(|d|fs::read(d.join("data/launcher-status.json")).ok()).and_then(|b|serde_json::from_slice::<Value>(&b).ok()).and_then(|v|v["launcher_version"].as_str().map(str::to_owned)){out["launcher_version"]=json!(v);}
+ if let Some(v)=root().ok().and_then(|d|fs::read(d.join("data/launcher-status.json")).ok()).and_then(|b|serde_json::from_slice::<Value>(&b).ok()){for key in ["launcher_version","core_slot","core_a_version","core_b_version","both_cores_synced","phase"]{out[key]=v[key].clone();}}
  out
 }
 #[tauri::command]
@@ -157,7 +157,7 @@ fn start_update(tracker:tauri::State<'_,Tracker>)->Result<(),String>{
  if !dir.join("mics-core-a.exe").is_file() && !dir.join("mics-core-b.exe").is_file() && !dir.join("data/core-state.json").is_file(){return Err("Launcher/Core の初回導入が必要です。".into())}
  fs::create_dir_all(dir.join("data")).map_err(|_|"更新要求を保存できません。")?;
  fs::write(dir.join("data/core-update.request"),"settings").map_err(|_|"更新要求を保存できません。")?;
- *s=UpdateState{running:false,percent:100,message:"Core 更新を要求しました。待機状態で Launcher が適用します。".into(),staged:false,failed:false};
+ *s=UpdateState{running:false,percent:100,message:"Core 更新を要求しました。Launcher が安全な切替条件を確認して適用します。".into(),staged:false,failed:false};
  Ok(())
 }
 #[tauri::command]

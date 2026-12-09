@@ -169,7 +169,15 @@ mod windows {
                     })
                 }else{None};
                 if let Some(r)=request{
-                    match apply(&root,&r){Ok(())=>record(&root,&r,"success",None),Err(e)=>record(&root,&r,"failed",Some(&e))}
+                    match apply(&root,&r){
+                        Ok(())=>{
+                            record(&root,&r,"success",None);
+                            let selected=state(&root);
+                            let report=crate::cleanup::after_web_success(&root,selected.current.as_deref(),selected.previous.as_deref(),std::time::SystemTime::now());
+                            println!("WEB_CLEANUP files={} directories={}",report.files,report.directories);
+                        },
+                        Err(e)=>record(&root,&r,"failed",Some(&e))
+                    }
                     if let Ok(_guard)=REQUEST_LOCK.lock(){let _=fs::remove_file(&req);}
                 }
                 thread::sleep(Duration::from_secs(2));

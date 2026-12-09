@@ -689,6 +689,8 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
             ("200 OK","application/json; charset=utf-8",serde_json::to_vec(&json!({
                 "ok":true,"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"mode":mode,"sampled_at":v.get("sampled_at"),"machine_count":v["machines"].as_array().map(|a|a.len()).unwrap_or(0),
                 "server":"127.0.0.1:8787",
+                "firebird_ok":match crate::TEL_FB_OK.load(Ordering::Relaxed){1=>json!(false),2=>json!(true),_=>Value::Null},
+                "drain_supported":true,
                 "sync_status":state.sync_status.lock().map(|s|s.clone()).unwrap_or("UNKNOWN".into()),
                 "last_sync_at":state.last_sync_at.lock().ok().and_then(|v|v.clone()),
                 "poll_interval_seconds":state.poll_interval_seconds.lock().ok().and_then(|v|*v),

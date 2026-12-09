@@ -69,7 +69,7 @@ runs:
         if (!$dashboard.Contains('changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)')) { throw 'Machine node change tags missing' }
         if (!$schedule.Contains('ev.displayTypes')) { throw 'Schedule table is not using unified event tags' }
         if (!$dashboard.Contains('refreshLocalSchedule')) { throw 'Dashboard must refresh changed schedule JSON' }
-        if (!$dashboard.Contains('mics-next-compact') -or !$dashboard.Contains('次の金型')) { throw 'Machine node missing compact next-change panel' }
+        if (!$dashboard.Contains('mics-pastel-next') -or !$dashboard.Contains('mics-pastel-progress-track') -or !$dashboard.Contains('mics-pastel-good-count')) { throw 'Machine node missing online parity layout' }
         if (!$dashboard.Contains('品番替え')) { throw 'Local product-only change detection absent' }
         if (!$dashboard.Contains('refreshLocalSchedule(true)')) { throw 'SSE schedule update still throttled' }
         $compiled=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw
