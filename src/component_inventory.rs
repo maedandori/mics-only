@@ -28,7 +28,7 @@ fn probe(path:&Path)->Option<String>{
   }
  }
 }
-fn settings_version(path:PathBuf)->Option<String>{
+pub(crate) fn settings_version(path:PathBuf)->Option<String>{
  let sig=signature(&path)?;
  let cache=SETTINGS.get_or_init(||Mutex::new(Probe::default()));
  let mut g=cache.lock().ok()?;
