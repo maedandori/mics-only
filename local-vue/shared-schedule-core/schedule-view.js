@@ -16,7 +16,7 @@ export function aliasViewKey(cfg={}){
   const aliases=Array.isArray(g?.aliases)?g.aliases:text(g?.aliases).split(/[,、\n]/);
   return [canonical,[...new Set([canonical,...aliases.map(text)].filter(Boolean))].sort()];
  }).filter(g=>g[0]));
- const raw=JSON.stringify([COLOR_RESOLVER_VERSION,6,groups]);
+ const raw=JSON.stringify([COLOR_RESOLVER_VERSION,7,groups]);
  let h=14695981039346656037n;
  for(let i=0;i<raw.length;i++)h=BigInt.asUintN(64,(h^BigInt(raw.charCodeAt(i)))*1099511628211n);
  return h.toString(16).padStart(16,'0');
