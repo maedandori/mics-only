@@ -3,6 +3,8 @@
 // existing INI/DPAPI/JSON paths and the local dashboard URL remain unchanged.
 #[cfg(windows)]
 mod credentials;
+#[cfg(any(windows,test))]
+mod cleanup;
 #[cfg(windows)]
 mod windows {
     use super::credentials;
@@ -59,6 +61,7 @@ mod windows {
         fs::rename(&temp,path).map_err(err)
     }
     fn log(root:&Path,msg:&str){
+        super::cleanup::bound_launcher_log(root);
         if let Ok(mut f)=fs::OpenOptions::new().create(true).append(true).open(root.join("data/launcher.log")){
             let _=writeln!(f,"{} {}",chrono::Utc::now().to_rfc3339(),msg);
         }
@@ -319,6 +322,7 @@ mod windows {
         let mut last_ready=Instant::now();
         let mut mirror_retry=Instant::now();
         let mut drain_retry=Instant::now();
+        let mut next_cleanup=Instant::now();
         loop{
             if let Some(c)=child.as_mut(){
                 if Instant::now()>=next_health{
@@ -382,9 +386,17 @@ mod windows {
             if !mirrored&&staged.is_none()&&downloading.is_none()&&stable_since.is_some_and(|t|t.elapsed()>=Duration::from_secs(STABLE_SECONDS))&&Instant::now()>=mirror_retry{
                 mirror_retry=Instant::now()+Duration::from_secs(60);
                 match mirror_inactive(&root,&state){
-                    Ok(next)=>{state=next;log(&root,"CORE_BOTH_SLOTS_SYNCED");last_phase.clear();}
+                    Ok(next)=>{state=next;log(&root,"CORE_BOTH_SLOTS_SYNCED");last_phase.clear();next_cleanup=Instant::now();}
                     Err(e)=>log(&root,&format!("CORE_MIRROR_FAILED {e}")),
                 }
+            }
+            // Only after healthy A/B convergence and outside a staged download.
+            if state.previous.as_ref().is_some_and(|s|s.version==state.active.version)
+                &&stable_since.is_some_and(|t|t.elapsed()>=Duration::from_secs(STABLE_SECONDS))
+                &&staged.is_none()&&downloading.is_none()&&Instant::now()>=next_cleanup{
+                let report=super::cleanup::after_core_success(&root,&state.active.version,state.previous.as_ref().map(|s|s.version.as_str()),std::time::SystemTime::now());
+                log(&root,&format!("CORE_CLEANUP files={} directories={}",report.files,report.directories));
+                next_cleanup=Instant::now()+Duration::from_secs(86400);
             }
             let probation=state.previous.as_ref().is_some_and(|s|s.version!=state.active.version);
             // Download is independent of lease; never discard a rollback slot
