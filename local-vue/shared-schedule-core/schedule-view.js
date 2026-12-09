@@ -1,5 +1,5 @@
 // Pure snapshot presentation adapter. No network, timers or database access.
-import {annotateSchedule,scheduleResolvers,normalizeMold,applyRepeatedChangeTimes,projectPendingChangeTimes} from './schedule-core.js';
+import {annotateSchedule,scheduleResolvers,normalizeMold,applyRepeatedChangeTimes,projectPendingChangeTimes,sampleDisplayColors} from './schedule-core.js';
 import {normalizeColorText,COLOR_RESOLVER_VERSION} from './mics-color-match.js';
 const text=v=>String(v??'').trim();
 const stamp=v=>text(v).replace('T',' ').slice(0,19);
@@ -7,7 +7,7 @@ const planned=r=>stamp(r?.planned_start_at||r?.start_at);
 export function productionOrder(rows){
  return [...(rows||[])].sort((a,b)=>planned(a).localeCompare(planned(b))||text(a.sequence).localeCompare(text(b.sequence),undefined,{numeric:true}));
 }
-const identity=r=>JSON.stringify([text(r?.sequence),text(r?.order_no),text(r?.mold_no),text(r?.mold_name),text(r?.product_name),text(r?.color),planned(r)]);
+const identity=r=>JSON.stringify([text(r?.sequence),text(r?.order_no),text(r?.mold_no),text(r?.mold_name),text(r?.product_name),text(r?.color),text(r?.parts_no),planned(r)]);
 // Compact deterministic UI invalidation key, not an authentication mechanism.
 // Server verifies the cryptographic raw/rule digests before sending annotations.
 export function aliasViewKey(cfg={}){
@@ -16,13 +16,13 @@ export function aliasViewKey(cfg={}){
   const aliases=Array.isArray(g?.aliases)?g.aliases:text(g?.aliases).split(/[,、\n]/);
   return [canonical,[...new Set([canonical,...aliases.map(text)].filter(Boolean))].sort()];
  }).filter(g=>g[0]));
- const raw=JSON.stringify([COLOR_RESOLVER_VERSION,groups]);
+ const raw=JSON.stringify([COLOR_RESOLVER_VERSION,6,groups]);
  let h=14695981039346656037n;
  for(let i=0;i<raw.length;i++)h=BigInt.asUintN(64,(h^BigInt(raw.charCodeAt(i)))*1099511628211n);
  return h.toString(16).padStart(16,'0');
 }
 const fields=['prevMold','prevMoldName','prevColor','curColor','prevStamp','curStamp','prevMoldAlias','curMoldAlias'];
-const allowed=new Set(['型替え','色替え','刻印替え','刻印確認']);
+const allowed=new Set(['型替え','色替え','刻印替え','刻印確認','サンプル','サンプル終了']);
 export function makeScheduleView(items,cfg,source){
  return {version:1,alias_key:aliasViewKey(cfg),source,items:items.map(item=>[
   identity(item.r),item.types,...fields.map(k=>text(item[k]))
@@ -82,7 +82,7 @@ export function canonicalNextChange(machine,schedule,cfg,now=Date.now()){
  let between=0;
  for(let i=current.i+1;i<items.length;i++){
   const item=items[i],row=item.r;
-  if(item.types.length)return {row,prevRow:i>0?items[i-1].r:null,types:[...item.types],type:item.types.join('・'),nextColor:item.curColor,between};
+  if(item.types.length)return {row,prevRow:i>0?items[i-1].r:null,types:[...item.types],type:item.types.join('・'),nextColor:sampleDisplayColors(item).curColor,between};
   const start=epoch(row.planned_start_at||row.start_at),end=epoch(row.end_at);
   if(Number.isFinite(start)&&Number.isFinite(end)&&end>start)between+=(end-start)/1000;
  }
