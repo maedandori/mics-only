@@ -129,6 +129,7 @@ try{
  }finally{$archive.Dispose()}
  $manifest=Read-JsonFile (Join-Path $stage 'component-manifest.json')
  if(!(Valid-Version $manifest.launcher_version) -or !(Valid-Version $manifest.settings_version) -or !(Valid-Version $manifest.core_version) -or ('v'+$manifest.core_version) -cne $release.tag_name){throw 'Invalid component manifest'}
+ if($bootstrap -and ($manifest.core_version -ne $BootstrapCoreVersion -or [version]$manifest.launcher_version -lt [version]'1.0.3')){throw 'Incompatible bootstrap manifest'}
  $launchStatus=Read-JsonFile (Join-Path $data 'launcher-status.json')
  $updateLauncher=$Component -in @('all','launcher')
  $updateSettings=$Component -in @('all','settings')
@@ -166,7 +167,14 @@ try{
     if($cores.Count -ne 1 -or $cores[0].ProcessId -ne $BootstrapCorePid -or $cores[0].ParentProcessId -ne $oldLauncher.ProcessId -or $h.pid -ne $BootstrapCorePid -or $h.version -ne $BootstrapCoreVersion -or $s.launcher_version -ne '1.0.2' -or $s.phase -ne 'RUNNING' -or !$s.both_cores_synced -or $s.core_a_version -ne $BootstrapCoreVersion -or $s.core_b_version -ne $BootstrapCoreVersion){throw 'Bootstrap requires a healthy synchronized Core'}
     $drainFile=Join-Path $data 'component-bootstrap-drain.json'
     $ackFile=Join-Path $data 'component-bootstrap-drained.json'
-    $request=@{id=$RequestId;core_pid=$BootstrapCorePid;launcher_pid=[int]$oldLauncher.ProcessId}|ConvertTo-Json -Compress
+    $request=@{id=$RequestId;core_pid=$BootstrapCorePid;launcher_pid=[int]$oldLauncher.ProcessId;issued_at_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}|ConvertTo-Json -Compress
+    # A crashed helper may have left an expired request. Never touch a live one.
+    if(Test-Path -LiteralPath $drainFile){
+     $prior=Read-JsonFile $drainFile
+     if($prior.id -match '^[0-9]+-[0-9]+$' -and $prior.issued_at_ms -gt 0 -and ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-[long]$prior.issued_at_ms) -gt 180000){
+      Remove-Item -LiteralPath $drainFile -Force -ErrorAction Stop
+     }else{throw 'Existing bootstrap drain request'}
+    }
     $tmp=$drainFile+'.'+$RequestId+'.tmp'
     [IO.File]::WriteAllText($tmp,$request,(New-Object Text.UTF8Encoding($false)))
     try{[IO.File]::Move($tmp,$drainFile)}finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
@@ -246,7 +254,7 @@ try{
   $ackFile=Join-Path $data 'component-bootstrap-drained.json';$ack=Read-JsonFile $ackFile
   if($ack.id -ceq $RequestId){Remove-Item -LiteralPath $ackFile -Force -ErrorAction SilentlyContinue}
  }
- if($bootstrap -and $BootstrapTask -ceq "MICS-Component-Bootstrap-$RequestId"){Unregister-ScheduledTask -TaskName $BootstrapTask -Confirm:$false -ErrorAction SilentlyContinue}
+ if($bootstrap -and $RequestId -match '^[0-9]+-[0-9]+$' -and $BootstrapTask -ceq "MICS-Component-Bootstrap-$RequestId"){Unregister-ScheduledTask -TaskName $BootstrapTask -Confirm:$false -ErrorAction SilentlyContinue}
  if($stage -and !$keepStage){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
  if($lock){$lock.Dispose()}
  # Only remove this exact generated helper, never the source or an arbitrary file.
