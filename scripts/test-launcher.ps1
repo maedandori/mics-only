@@ -64,6 +64,23 @@ interval_seconds=30
     Start-Sleep -Seconds 1
   }
   if(Get-Process -Id $coreId -ErrorAction SilentlyContinue){throw 'Core survived launcher termination'}
+  # Preserve the original forced-crash job lifetime regression as well.
+  $launcher=Start-Process (Join-Path $root 'mics-only.exe') -WorkingDirectory $root -PassThru
+  $core=$null
+  for($i=0;$i -lt 35;$i++){
+    try{$h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{$h=$null}
+    if($h -and $h.ok -and $h.mode -eq 'MIRROR_ONLY' -and $h.pid -ne $coreId){$core=$h;break}
+    Start-Sleep -Seconds 2
+  }
+  if(!$core){throw 'Core did not recover after supervisor restart'}
+  $coreId=[int]$core.pid
+  Stop-Process -Id $launcher.Id -Force
+  $launcher.WaitForExit()
+  for($i=0;$i -lt 10;$i++){
+    if(!(Get-Process -Id $coreId -ErrorAction SilentlyContinue)){break}
+    Start-Sleep -Seconds 1
+  }
+  if(Get-Process -Id $coreId -ErrorAction SilentlyContinue){throw 'Core survived forced launcher termination'}
   Write-Host 'Launcher recovery, PID-scoped cooperative shutdown and child lifetime verified'
 }finally{
   if($launcher -and !$launcher.HasExited){Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue}
