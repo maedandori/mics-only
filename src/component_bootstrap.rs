@@ -36,7 +36,9 @@ pub fn requested()->bool{
  if !legacy(){return false}
  let Some(root)=root()else{return false};
  let r=read(&root.join("data/component-bootstrap-drain.json"));
- r["core_pid"].as_u64()==Some(std::process::id() as u64)&&r["id"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<80&&s.bytes().all(|b|b.is_ascii_digit()||b==b'-'))
+ r["core_pid"].as_u64()==Some(std::process::id() as u64)
+ &&r["issued_at_ms"].as_i64().is_some_and(|t|(0..=150_000).contains(&chrono::Utc::now().timestamp_millis().saturating_sub(t)))
+ &&r["id"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<80&&s.bytes().all(|b|b.is_ascii_digit()||b==b'-'))
 }
 // Caller has already closed Firebird and fenced pending schedule uploads.
 // Remain alive but never issue another Firebird query until the helper stops
@@ -44,7 +46,7 @@ pub fn requested()->bool{
 pub fn quiesce(){
  let Some(root)=root()else{return};let data=root.join("data");
  let r=read(&data.join("component-bootstrap-drain.json"));
- if r["core_pid"].as_u64()!=Some(std::process::id() as u64){return}
+ if r["core_pid"].as_u64()!=Some(std::process::id() as u64)||!requested(){return}
  let ack=data.join("component-bootstrap-drained.json");
  if fs::write(&ack,r.to_string()).is_err(){return}
  let start=std::time::Instant::now();
