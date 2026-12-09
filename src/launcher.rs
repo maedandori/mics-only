@@ -156,12 +156,24 @@ mod windows {
         log(root,"CORE_DRAIN_TIMEOUT_KEEP_CURRENT");
         Ok(false)
     }
-    fn runtime_ready(v:&Value,child:&Child,slot:&Slot,require_active:bool)->bool{
-        matching(v,child,slot)&&match v["mode"].as_str(){
-            Some("ACTIVE")=>v["firebird_ok"]==true&&v["sync_status"]=="SYNCED"&&v["last_sync_at"].as_str().is_some(),
+    fn recent_at(v:Option<&str>,max_age_seconds:i64)->bool{
+        v.and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|t|(0..=max_age_seconds).contains(&chrono::Utc::now().signed_duration_since(t.with_timezone(&chrono::Utc)).num_seconds()))
+    }
+    fn mode_ready(v:&Value,require_active:bool)->bool{
+        match v["mode"].as_str(){
+            Some("ACTIVE")=>v["firebird_ok"]==true&&v["sync_status"]=="SYNCED"&&recent_at(v["last_sync_at"].as_str(),300),
             Some("STANDBY"|"MIRROR_ONLY")=>!require_active,
             _=>false
         }
+    }
+    fn runtime_ready(v:&Value,child:&Child,slot:&Slot,require_active:bool)->bool{
+        matching(v,child,slot)&&mode_ready(v,require_active)
+    }
+    fn fresh_presence(root:&Path,child:&Child,slot:&Slot)->bool{
+        fs::read(root.join("data/migration-presence.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v|v["ack"]==true&&v["pid"].as_u64()==Some(child.id() as u64)&&v["version"]==slot.version
+                &&v["ack_at_ms"].as_i64().is_some_and(|at|(0..=150_000).contains(&chrono::Utc::now().timestamp_millis().saturating_sub(at))))
     }
     fn wait_trial(root:&Path,child:&mut Child,slot:&Slot,token:&str,require_active:bool)->bool{
         let started=Instant::now();
@@ -300,6 +312,7 @@ mod windows {
         let mut next_health=Instant::now();
         let mut last_health=Instant::now();
         let mut stable_since:Option<Instant>=None;
+        let mut last_ready=Instant::now();
         let mut mirror_retry=Instant::now();
         let mut drain_retry=Instant::now();
         loop{
@@ -308,16 +321,22 @@ mod windows {
                     next_health=Instant::now()+Duration::from_secs(15);
                     if let Some(v)=health().filter(|v|matching(v,c,&state.active)){
                         last_health=Instant::now();
-                        if runtime_ready(&v,c,&state.active,false){if stable_since.is_none(){stable_since=Some(Instant::now());}}
+                        if runtime_ready(&v,c,&state.active,false)&&fresh_presence(&root,c,&state.active){last_ready=Instant::now();if stable_since.is_none(){stable_since=Some(Instant::now());}}
                         else{stable_since=None;}
                     }else{stable_since=None;}
-                    if last_health.elapsed()>Duration::from_secs(120)&&start_at.elapsed()>Duration::from_secs(120){
+                    let probation=state.previous.as_ref().is_some_and(|p|p.version!=state.active.version);
+                    if probation&&last_ready.elapsed()>Duration::from_secs(180){
+                        log(&root,"CORE_PROBATION_FAILED");
+                        // This is recovery, not an ordinary update. Stop the
+                        // failing candidate before restarting the known Core.
+                        stop(c)?;failures=3;
+                    }else if last_health.elapsed()>Duration::from_secs(120)&&start_at.elapsed()>Duration::from_secs(120){
                         log(&root,"CORE_LOCAL_HEALTH_TIMEOUT");stop(c)?;
                     }
                 }
                 if !matches!(c.try_wait(),Ok(None)){
                     log(&root,"CORE_EXITED");let _=c.wait();child=None;stable_since=None;
-                    failures=if start_at.elapsed()>Duration::from_secs(120){1}else{failures.saturating_add(1)};
+                    failures=if state.previous.as_ref().is_some_and(|p|p.version!=state.active.version){failures.saturating_add(1)}else if start_at.elapsed()>Duration::from_secs(120){1}else{failures.saturating_add(1)};
                     next_restart=Instant::now()+Duration::from_secs((5u64*failures as u64).min(60));
                 }
             }
@@ -337,7 +356,7 @@ mod windows {
                 }
                 if Instant::now()>=next_restart{
                     match launch(&root,&job,&state.active,None){
-                        Ok(c)=>{child=Some(c);start_at=Instant::now();last_health=start_at;log(&root,"CORE_STARTED");}
+                        Ok(c)=>{child=Some(c);start_at=Instant::now();last_health=start_at;last_ready=start_at;log(&root,"CORE_STARTED");}
                         Err(e)=>{log(&root,&format!("CORE_START_FAILED {e}"));failures=failures.saturating_add(1);next_restart=Instant::now()+Duration::from_secs(30);}
                     }
                 }
@@ -356,7 +375,7 @@ mod windows {
             let mirrored=state.previous.as_ref().is_some_and(|s|s.version==state.active.version);
             // Keep the old executable until the promoted Core has demonstrated
             // five continuous minutes of runtime readiness, also after reboot.
-            if !mirrored&&stable_since.is_some_and(|t|t.elapsed()>=Duration::from_secs(STABLE_SECONDS))&&Instant::now()>=mirror_retry{
+            if !mirrored&&staged.is_none()&&downloading.is_none()&&stable_since.is_some_and(|t|t.elapsed()>=Duration::from_secs(STABLE_SECONDS))&&Instant::now()>=mirror_retry{
                 mirror_retry=Instant::now()+Duration::from_secs(60);
                 match mirror_inactive(&root,&state){
                     Ok(next)=>{state=next;log(&root,"CORE_BOTH_SLOTS_SYNCED");last_phase.clear();}
@@ -410,7 +429,7 @@ mod windows {
                                             if p!=marker && p.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("core-promoted-")){let _=fs::remove_file(p);}
                                         }
                                     }
-                                    failures=0;start_at=Instant::now();last_health=start_at;stable_since=None;
+                                    failures=0;start_at=Instant::now();last_health=start_at;last_ready=start_at;stable_since=None;
                                     log(&root,"CORE_UPDATE_SUCCESS");
                                 }
                             }
@@ -435,6 +454,15 @@ mod windows {
     #[cfg(test)]
     mod tests{
         use super::*;
+        #[test]fn active_readiness_requires_new_read_and_cloud_sync(){
+            assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true}),true));
+            assert!(!mode_ready(&json!({"mode":"STANDBY"}),true));
+            assert!(mode_ready(&json!({"mode":"STANDBY"}),false));
+            assert!(!mode_ready(&json!({"mode":"OFFLINE"}),false));
+            assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":false,"sync_status":"SYNCED","last_sync_at":chrono::Utc::now().to_rfc3339()}),true));
+            assert!(mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true,"sync_status":"SYNCED","last_sync_at":chrono::Utc::now().to_rfc3339()}),true));
+            assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true,"sync_status":"SYNCED","last_sync_at":"2000-01-01T00:00:00Z"}),true));
+        }
         #[test]fn version_and_slots(){assert!(version("0.2.66")>version("0.2.65"));assert_eq!(version("0.2.66.exe"),None);assert_eq!(alternate("a"),"b");assert!(slot_path(Path::new("."),"../other").is_err());}
     }
 }
