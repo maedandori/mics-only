@@ -27,3 +27,12 @@ test('local UI uses the online progress and sample table grouping without remote
  assert.match(read('patch-local-next-change.mjs'),/hold:true/);
  assert.match(read('mics-cycle-gauge.js'),/mics-cycle-linear/);
 });
+
+test('incoming mold is changed at first test, outgoing mold is changed after test',()=>{
+ const r=(seq,mold_no,product_name)=>({sequence:seq,order_no:'O'+seq,mold_no,product_name,color:mold_no?'white':'',start_at:'2026-12-10 '+(18+seq)+':00:00'});
+ const old=r(1,'M140','FTS-140M production'),next=r(4,'M170','TS-170M production');
+ for(const [name,expected] of [['170M 成形ﾃｽﾄ',[[],['型替え','サンプル'],[],['サンプル終了']]],['140M 成形ﾃｽﾄ',[[],['サンプル'],[],['型替え','サンプル終了']]]]){
+  const rows=[old,r(2,'',name),r(3,'',name),next];
+  assert.deepEqual(viewScheduleAnnotations(rows,cfg).map(x=>x.types),expected);
+ }
+});
