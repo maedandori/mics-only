@@ -94,6 +94,10 @@ fn save(dir:&Path,f:&Form)->Result<(),String>{
 fn status()->Value{
  let mut out=ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build().get("http://127.0.0.1:8787/api/status").call().ok().and_then(|r|r.into_json::<Value>().ok()).filter(|v|v["ok"]==true).unwrap_or_else(||json!({"ok":false,"mode":"OFFLINE"}));
  if let Some(v)=root().ok().and_then(|d|fs::read(d.join("data/launcher-status.json")).ok()).and_then(|b|serde_json::from_slice::<Value>(&b).ok()){for key in ["launcher_version","core_slot","core_a_version","core_b_version","both_cores_synced","phase"]{out[key]=v[key].clone();}}
+ if let Ok(dir)=root(){
+  let w=fs::read(dir.join("data/web-active.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
+  out["web_version"]=w["current"].clone();
+ }
  out
 }
 #[tauri::command]
