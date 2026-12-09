@@ -17,7 +17,7 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.3";
+    const LAUNCHER_VERSION:&str="1.0.4";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
@@ -333,6 +333,12 @@ mod windows {
                 &&!state.previous.as_ref().is_some_and(|p|p.version!=state.active.version){
                 let ready=match child.as_mut(){Some(c)=>drain(&root,c,&state.active)?,None=>true};
                 if ready{
+                    // The helper may have cancelled while the Core was draining.
+                    // Restart Core rather than leaving the installation offline.
+                    if !fs::read_to_string(&shutdown).ok().is_some_and(|v|v.trim()==std::process::id().to_string()){
+                        child=None;stable_since=None;next_restart=Instant::now();last_phase.clear();
+                        log(&root,"LAUNCHER_DRAIN_CANCELLED_RESTART_CORE");continue
+                    }
                     let _=fs::remove_file(&shutdown);
                     publish_status(&root,&state,"STOPPED");
                     log(&root,"LAUNCHER_DRAINED_FOR_UPDATE");
