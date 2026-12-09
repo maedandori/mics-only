@@ -40,7 +40,7 @@ export function attachScheduleView(schedule,view){
  for(const entry of view.items){const decoded=decode(entry);if(!decoded||byKey.has(entry[0]))return false;byKey.set(entry[0],decoded);}
  const keys=schedule.rows.map(identity);
  if(new Set(keys).size!==keys.length||!keys.every(k=>byKey.has(k)))return false;
- for(let i=0;i<schedule.rows.length;i++)schedule.rows[i]._scheduleCore={alias_key:view.alias_key,key:keys[i],count:keys.length,item:byKey.get(keys[i])};
+ for(let i=0;i<schedule.rows.length;i++)schedule.rows[i]._scheduleCore={alias_key:view.alias_key,key:keys[i],count:keys.length,item:byKey.get(keys[i]),source:view.source==='unified-worker-v1'?'unified-worker-v1':null};
  return true;
 }
 export function attachScheduleViews(snapshot,records){
@@ -60,8 +60,12 @@ export function cachedScheduleAnnotations(rows,cfg){
 }
 export function viewScheduleAnnotations(rows,cfg,resolvers=scheduleResolvers(cfg),livePlan=false){
  const ordered=productionOrder(rows);
- const items=cachedScheduleAnnotations(ordered,cfg)||annotateSchedule(ordered,resolvers);
- return livePlan?projectPendingChangeTimes(items):applyRepeatedChangeTimes(items);
+ const cached=cachedScheduleAnnotations(ordered,cfg);
+ const items=cached||annotateSchedule(ordered,resolvers);
+ // Hosted custom schedule receives an already projected, row-identity-checked
+ // Worker plan. Never add repeat minutes or recompute its live cycle ETA.
+ const canonical=Boolean(cached&&ordered.length&&ordered.every(r=>r._scheduleCore?.source==='unified-worker-v1'));
+ return canonical?items:livePlan?projectPendingChangeTimes(items):applyRepeatedChangeTimes(items);
 }
 const eq=(a,b)=>normalizeColorText(a)===normalizeColorText(b);
 export function cachedChangeTypes(prevMold,prevColor,row,prevStamp,prevAlias,cfg){

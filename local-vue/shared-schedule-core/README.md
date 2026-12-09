@@ -4,7 +4,7 @@ Machine-control is the canonical source. `upstream-lock.json` pins the five shar
 
 The local web remains fully offline at runtime, retains its existing 120-second live sample freshness guard, and has no remote dependency. The Rust agent's weekly JSON generator is not migrated by this change.
 
-Current pinned upstream commit: `0a6f8fabfdfdb6bc0623279628be61ed498b9cc2` (Machine-control PR #140, pending upstream acceptance at preparation). Shared live shift projection uses the same pending repeat setup offsets as Excel and online; the existing 120-second offline freshness guard stays in place. Release only after both repositories pass CI, upstream is accepted and all five pinned blobs are confirmed identical to accepted main.
+Current pinned upstream commit: `be20c9ff9eee7436503287786e23890a7238a520` (accepted Machine-control main). Canonical Worker views marked `unified-worker-v1` retain projected times without adding repeated-change minutes again; offline and legacy views still calculate using the existing shared rules. The existing 120-second offline freshness guard stays in place. Release only after Web CI passes and all five pinned blobs match accepted main.
 
 ## Incident prevention — 2026-12-04 JST
 
