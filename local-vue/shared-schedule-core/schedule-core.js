@@ -34,6 +34,10 @@ export function scheduleResolvers(cfg={},rules=buildColorRules(cfg.color)){
   moldAlias:row=>matchScheduleAlias([row?.product_name,row?.mold_name].join(' '),cfg.mold)
  };
 }
+// Explicit RESIN identity only; never infer from color or mixture labels.
+export function mainResinIdentity(row){
+ return {resinCode:String(row?.main_material_code??'').trim(),resinName:String(row?.main_material_name??'').trim()};
+}
 export function transitionTypes(previous,next){
  // Sample orders are visible milestones, not inferred physical mold/color changes.
  if(next.sample)return next.sampleEvent?['サンプル']:[];
@@ -43,15 +47,28 @@ export function transitionTypes(previous,next){
   (previous.moldAlias&&next.moldAlias&&normalizeColorText(previous.moldAlias)!==normalizeColorText(next.moldAlias))));
  if(moldChanged)types.push('型替え');
  if(previous.color&&next.color&&normalizeColorText(previous.color)!==normalizeColorText(next.color))types.push('色替え');
+ if(!moldChanged&&next.hasMold&&previous.partsNo&&next.partsNo&&previous.partsNo!==next.partsNo&&
+    previous.resinCode&&next.resinCode&&previous.resinCode!==next.resinCode)types.push('樹脂替え');
  if(moldChanged){if(next.stamp)types.push('刻印確認');}
- else if(next.hasMold&&(previous.stamp||next.stamp)&&normalizeColorText(previous.stamp)!==normalizeColorText(next.stamp))types.push('刻印替え');
+ // Same physical mold: a product-code transition involving 丸穴 requires
+ // a stamp swap in either direction, regardless of the named stamp.
+ // Older rows without product codes can use distinct product names; the
+ // positional legacy detector lacks previous product identity, so retain
+ // its stamp-difference fallback only when identity is unavailable.
+ else if(next.hasMold&&[previous.moldAlias,next.moldAlias].some(alias=>normalizeColorText(alias)==='丸穴')){
+  const a=String(previous.partsNo??'').trim(),b=String(next.partsNo??'').trim();
+  const oldName=normalizeColorText(previous.productName),newName=normalizeColorText(next.productName);
+  const differentProduct=a&&b?a!==b:oldName&&newName?oldName!==newName:
+   normalizeColorText(previous.stamp)!==normalizeColorText(next.stamp);
+  if(differentProduct)types.push('刻印替え');
+ }
  return types;
 }
 function describe(row,resolvers){
  const sampleEvent=literalSample(row)||Boolean(resolvers.sample?.(row));
  const sample=sampleEvent||isSample(row);
  return {sample,sampleEvent,mold:row?.mold_no||'',hasMold:Boolean(row?.mold_no),
-  moldName:row?.mold_name||'',color:sample?'':resolvers.color(row),
+  moldName:row?.mold_name||'',productName:row?.product_name||'',partsNo:String(row?.parts_no??'').trim(),...mainResinIdentity(row),color:sample?'':resolvers.color(row),
   stamp:sample?'':resolvers.stamp(row),moldAlias:sample?'':resolvers.moldAlias(row)};
 }
 export function detectScheduleChange(prevMold,prevColor,row,prevStamp,prevMoldAlias,resolvers){
@@ -113,12 +130,12 @@ export function annotateSchedule(rows,resolvers){
   if(current.sampleEvent){if(inSample)types.length=0;inSample=true;}
   else if(!current.sample&&inSample){types.push('サンプル終了');inSample=false;}
   if(!current.sample){
-   previous={...p,color:current.color};
+   previous={...p,color:current.color,resinCode:'',resinName:'',partsNo:'',productName:''};
    if(current.hasMold)previous={...current};
   }
   return {r,types,prevMold:p.mold,prevMoldName:p.moldName,prevColor:p.color,
    curColor:current.color,prevStamp:p.stamp,curStamp:current.stamp,
-   prevMoldAlias:p.moldAlias,curMoldAlias:current.moldAlias};
+   prevMoldAlias:p.moldAlias,curMoldAlias:current.moldAlias,prevResin:p.resinName||p.resinCode||'',curResin:current.resinName||current.resinCode||''};
  });
  return relocateSampleMoldChanges(items,resolvers);
 }

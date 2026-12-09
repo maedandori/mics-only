@@ -15,7 +15,7 @@ export function patchEventTags(root){
    '}',''].join('\n')+'export function extractMoldAlias(','shared label helper'));
  edit('components.js',s=>once(s,
   "t === '型替え' ? 'mold' : (t === '刻印替え' ? 'stamp' : (t === '刻印確認' ? 'stamp-check' : 'color')),",
-  "t === '型替え' ? 'mold' : (t === '乾燥' ? 'drying' : (t === '刻印替え' ? 'stamp' : (t === '刻印確認' ? 'stamp-check' : 'color'))),",
+  "t === '樹脂替え' ? 'resin' : t === '型替え' ? 'mold' : (t === '乾燥' ? 'drying' : (t === '刻印替え' ? 'stamp' : (t === '刻印確認' ? 'stamp-check' : 'color'))),",
   'drying style map'));
  edit('dashboard-app.js',s=>{
   s=once(s,'extractColor, extractStamp, extractMoldAlias, extractDryingMold, isDryingChange, productColorStyle,',
@@ -253,6 +253,7 @@ export function patchEventTags(root){
  const cssPath=resolve(root,'css/tailwind-custom.css');
  let css=readFileSync(cssPath,'utf8');
  if(css.includes('.chg.drying'))throw Error('CSS drying tag already exists');
+ css+='\n.chg.resin, .g-chg.resin, .mics-next-tag.resin { background:#f3e8ff;color:#7e22ce;border:1px solid #c084fc;font-weight:700;white-space:nowrap; }\n';
  css+='\n/* Drying tag for actual change events only. */\n.chg.drying, .g-chg.drying { background:#fff7ed;color:#9a3412;border:1px solid #fb923c;font-weight:700;white-space:nowrap; }\n';
  css+='\n/* Mobile-friendly alias editor inputs & stacked rule cards. */\n@media (max-width: 768px) {\n  #add-rule-form input, #add-rule-form button, #test-product-input { min-height: 44px; font-size: 16px; width: 100%; }\n  #alias-table, #alias-table tbody, #alias-table tr, #alias-table td { display: block; width: 100%; }\n  #alias-table thead { display: none; }\n  #alias-table tbody tr { padding: 12px; margin-bottom: 10px; border: 1px solid #cbd5e1; border-radius: 12px; }\n  #alias-table tbody td { padding: 4px 0; border: none; text-align: left; }\n  #alias-table tbody td input { width: 100%; min-height: 44px; font-size: 16px; padding: 8px 10px; }\n  #alias-table tbody td:nth-child(2)::before { content: "判定名 (標準表示名)"; display: block; font-size: 11px; font-weight: 700; color: #475569; margin-bottom: 3px; }\n  #alias-table tbody td:nth-child(3)::before { content: "認識キーワード (カンマ区切り)"; display: block; font-size: 11px; font-weight: 700; color: #475569; margin-bottom: 3px; }\n  #alias-table tbody td:nth-child(4), #alias-table tbody td:nth-child(5) { display: inline-block; width: auto; margin-right: 12px; margin-top: 6px; }\n  #alias-table tbody td:nth-child(4)::before { content: "DB一致: "; font-size: 12px; color: #64748b; }\n}\n';
  writeFileSync(cssPath,css);

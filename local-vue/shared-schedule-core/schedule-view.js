@@ -7,7 +7,7 @@ const planned=r=>stamp(r?.planned_start_at||r?.start_at);
 export function productionOrder(rows){
  return [...(rows||[])].sort((a,b)=>planned(a).localeCompare(planned(b))||text(a.sequence).localeCompare(text(b.sequence),undefined,{numeric:true}));
 }
-const identity=r=>JSON.stringify([text(r?.sequence),text(r?.order_no),text(r?.mold_no),text(r?.mold_name),text(r?.product_name),text(r?.color),text(r?.parts_no),planned(r)]);
+const identity=r=>JSON.stringify([text(r?.sequence),text(r?.order_no),text(r?.mold_no),text(r?.mold_name),text(r?.product_name),text(r?.color),text(r?.parts_no),text(r?.main_material_code),text(r?.main_material_name),planned(r)]);
 // Compact deterministic UI invalidation key, not an authentication mechanism.
 // Server verifies the cryptographic raw/rule digests before sending annotations.
 export function aliasViewKey(cfg={}){
@@ -16,13 +16,13 @@ export function aliasViewKey(cfg={}){
   const aliases=Array.isArray(g?.aliases)?g.aliases:text(g?.aliases).split(/[,、\n]/);
   return [canonical,[...new Set([canonical,...aliases.map(text)].filter(Boolean))].sort()];
  }).filter(g=>g[0]));
- const raw=JSON.stringify([COLOR_RESOLVER_VERSION,7,groups]);
+ const raw=JSON.stringify([COLOR_RESOLVER_VERSION,10,groups]);
  let h=14695981039346656037n;
  for(let i=0;i<raw.length;i++)h=BigInt.asUintN(64,(h^BigInt(raw.charCodeAt(i)))*1099511628211n);
  return h.toString(16).padStart(16,'0');
 }
-const fields=['prevMold','prevMoldName','prevColor','curColor','prevStamp','curStamp','prevMoldAlias','curMoldAlias'];
-const allowed=new Set(['型替え','色替え','刻印替え','刻印確認','サンプル','サンプル終了']);
+const fields=['prevMold','prevMoldName','prevColor','curColor','prevStamp','curStamp','prevMoldAlias','curMoldAlias','prevResin','curResin'];
+const allowed=new Set(['型替え','色替え','樹脂替え','刻印替え','刻印確認','サンプル','サンプル終了']);
 export function makeScheduleView(items,cfg,source){
  return {version:1,alias_key:aliasViewKey(cfg),source,items:items.map(item=>[
   identity(item.r),item.types,...fields.map(k=>text(item[k]))
@@ -75,7 +75,7 @@ export function cachedChangeTypes(prevMold,prevColor,row,prevStamp,prevAlias,cfg
 function epoch(v){const s=text(v);if(!s)return NaN;return Date.parse(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(s)?s.replace(' ','T')+'+09:00':s);}
 // undefined = cannot safely use canonical result; null = valid schedule, no change.
 export function canonicalNextChange(machine,schedule,cfg,now=Date.now()){
- const items=cachedScheduleAnnotations(schedule?.rows||[],cfg);
+ const items=cachedScheduleAnnotations(schedule?.rows||[],cfg)||((schedule?.rows||[]).some(r=>r.main_material_code)?annotateSchedule(productionOrder(schedule.rows),scheduleResolvers(cfg)):null);
  if(!items||!text(machine?.order_no))return undefined;
  const matches=items.map((item,i)=>({item,i})).filter(({item})=>eq(item.r.order_no,machine.order_no)&&(!text(machine.mold_no)||eq(item.r.mold_no,machine.mold_no))&&epoch(item.r.planned_start_at||item.r.start_at)<=now);
  const current=matches.at(-1);if(!current)return undefined;

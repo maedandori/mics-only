@@ -77,7 +77,7 @@ export function patchNextChange(root){
   '                  <div class="mics-next-line">',
   '                    <span class="mics-next-title">次の変更</span>',
   '                    <span class="mics-next-head-right">',
-  '                      <span v-for="(type,idx) in changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)" :key="idx" class="mics-next-tag" :class="type === \'型替え\' ? \'mold\' : (type === \'乾燥\' ? \'drying\' : (type === \'品番替え\' ? \'product\' : (type === \'刻印確認\' ? \'stamp-check\' : (type === \'刻印替え\' ? \'stamp\' : \'color\'))))">{{ type }}</span>',
+  '                      <span v-for="(type,idx) in changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)" :key="idx" class="mics-next-tag" :class="type === \'樹脂替え\' ? \'resin\' : type === \'型替え\' ? \'mold\' : (type === \'乾燥\' ? \'drying\' : (type === \'品番替え\' ? \'product\' : (type === \'刻印確認\' ? \'stamp-check\' : (type === \'刻印替え\' ? \'stamp\' : \'color\'))))">{{ type }}</span>',
   '                      <b class="mics-next-time">· {{ fmtDT(metricsByMachine[m.machine_no].changeAt || metricsByMachine[m.machine_no].change.row.start_at,true,false) }}</b>',
    '                      <span class="mics-next-remain" :data-mics-target="metricsByMachine[m.machine_no].changeAt ? metricsByMachine[m.machine_no].changeAt.toISOString() : metricsByMachine[m.machine_no].change.row.start_at"></span>',
   '                    </span>',

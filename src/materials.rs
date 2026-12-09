@@ -3,6 +3,7 @@ use rsfbclient::prelude::*;
 use std::{collections::{BTreeMap,BTreeSet},env,fs,path::PathBuf,sync::{Arc,Mutex,OnceLock},time::SystemTime};
 use chrono::Utc;
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 
 fn csv_field(s:&str)->String { format!("\"{}\"",s.replace('"',"\"\"")) }
 fn output_path()->Result<PathBuf,String>{
@@ -18,8 +19,8 @@ pub fn sync(c:&Config,password:&str)->Result<usize,String>{
  b.host(&c.host).port(c.port).db_name(&c.database).user(&c.user).pass(password);
  b.with_transaction(|tr|tr.read_only().no_wait());
  let mut db=b.connect().map_err(|e|e.to_string())?;
- let sql="SELECT TRIM(CAST(P.ENTRYNO AS VARCHAR(24))), COALESCE(TRIM(CAST(P.PARTSNO AS VARCHAR(80))),''), COALESCE(TRIM(CAST(R1.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R2.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R3.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R4.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R5.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R6.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(P.MIXRATIO1 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO2 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO3 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO4 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO5 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO6 AS VARCHAR(40))), ''), COALESCE(TRIM(CAST(P.WEIGHT AS VARCHAR(40))), '') FROM PARTS P LEFT JOIN RESIN R1 ON P.MATERIAL1=R1.ENTRYNO AND R1.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R2 ON P.MATERIAL2=R2.ENTRYNO AND R2.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R3 ON P.MATERIAL3=R3.ENTRYNO AND R3.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R4 ON P.MATERIAL4=R4.ENTRYNO AND R4.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R5 ON P.MATERIAL5=R5.ENTRYNO AND R5.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R6 ON P.MATERIAL6=R6.ENTRYNO AND R6.PARTSNAME NOT CONTAINING '廃番' WHERE COALESCE(P.DELETEFLG,0)=0 ORDER BY P.ENTRYNO";
- type Row=(String,String,String,String,String,String,String,String,String,String);
+ let sql="SELECT TRIM(CAST(P.ENTRYNO AS VARCHAR(24))), COALESCE(TRIM(CAST(P.PARTSNO AS VARCHAR(80))),''), COALESCE(TRIM(CAST(R1.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R2.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R3.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R4.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R5.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R6.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(P.MIXRATIO1 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO2 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO3 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO4 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO5 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO6 AS VARCHAR(40))), ''), COALESCE(TRIM(CAST(P.WEIGHT AS VARCHAR(40))), ''), COALESCE(TRIM(CAST(R1.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R2.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R3.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R4.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R5.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R6.ENTRYNO AS VARCHAR(24))), '') FROM PARTS P LEFT JOIN RESIN R1 ON P.MATERIAL1=R1.ENTRYNO AND R1.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R2 ON P.MATERIAL2=R2.ENTRYNO AND R2.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R3 ON P.MATERIAL3=R3.ENTRYNO AND R3.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R4 ON P.MATERIAL4=R4.ENTRYNO AND R4.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R5 ON P.MATERIAL5=R5.ENTRYNO AND R5.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R6 ON P.MATERIAL6=R6.ENTRYNO AND R6.PARTSNAME NOT CONTAINING '廃番' WHERE COALESCE(P.DELETEFLG,0)=0 ORDER BY P.ENTRYNO";
+ type Row=(String,String,String,String,String,String,String,String,String,String,String);
  let rows:Vec<Row>=db.query(sql,()).map_err(|e|format!("MATERIAL_QUERY_FAILED {e}"))?;
  if rows.is_empty(){return Err("MATERIAL_EMPTY: preserving existing CSV".into())}
  // Independent full RESIN catalog, for offline use only. No Turso/R2 upload.
@@ -36,10 +37,13 @@ pub fn sync(c:&Config,password:&str)->Result<usize,String>{
  write_if_changed(&resin_path,&serde_json::to_vec(&resin_catalog).map_err(|e|e.to_string())?)?;
  let mut out=String::from("\u{FEFF}ENTRYNO,PARTSNO,MAT1,MAT2,MAT3,MAT4,MAT5,MAT6,MIXRATIO1,MIXRATIO2,MIXRATIO3,MIXRATIO4,MIXRATIO5,MIXRATIO6,WEIGHT\n");
  let mut count=0;
- for (id,code,a,b,c,d,e,f,ratios,weight) in rows {
+ let mut identities=BTreeMap::<String,Option<(String,String)>>::new();
+ for (id,code,a,b,c,d,e,f,ratios,weight,ids) in rows {
    if code.is_empty(){continue}
    let values=[a,b,c,d,e,f];
    if values.iter().all(|v|v.is_empty()){continue}
+   let identity=main_resin(&values,&ratios,&ids);
+   identities.entry(code.clone()).and_modify(|old|{if *old!=identity{*old=None;}}).or_insert(identity);
    let mut fields=vec![id,code];fields.extend(values);fields.extend(ratios.split('|').map(str::to_owned));fields.push(weight);
    if fields.len()!=15{return Err("MATERIAL_BAD_RATIO_COLUMNS".into())}
    out.push_str(&fields.iter().map(|s|csv_field(s)).collect::<Vec<_>>().join(","));
@@ -47,6 +51,9 @@ pub fn sync(c:&Config,password:&str)->Result<usize,String>{
  }
  if count==0{return Err("MATERIAL_NO_MATCH: preserving existing CSV".into())}
  let path=output_path()?;
+ // The sidecar is bound to the exact CSV bytes; partial updates fail closed.
+ let metadata=json!({"csv_sha256":format!("{:x}",Sha256::digest(out.as_bytes())),"identities":identities});
+ write_if_changed(&path.with_file_name("main-materials.json"),&serde_json::to_vec(&metadata).map_err(|e|e.to_string())?)?;
  if fs::read_to_string(&path).ok().as_deref()==Some(out.as_str()){return Ok(count)}
  let tmp=path.with_extension("csv.tmp");
  fs::write(&tmp,out.as_bytes()).map_err(|e|e.to_string())?;
@@ -101,10 +108,31 @@ pub struct MaterialProfile {
  pub details: Vec<MaterialDetail>,
  // MICS PARTS.WEIGHT is displayed raw because its unit is not verified.
  pub part_weight_raw: Option<String>,
+ pub main_material: Option<(String,String)>,
 }
 fn valid_ratio(raw:&str)->Option<f64>{
  let v=raw.trim().parse::<f64>().ok()?;
  if v.is_finite()&&v>=0.0{Some(v)}else{None}
+}
+// Unique majority of complete known recipe, with exact RESIN entry ID.
+fn main_resin(names:&[String;6],ratios:&str,ids:&str)->Option<(String,String)>{
+ let ids:Vec<&str>=ids.split('|').collect();
+ let ratios:Vec<&str>=ratios.split('|').collect();
+ if ids.len()!=6||ratios.len()!=6{return None}
+ let mut total=0.0;
+ let mut weights=BTreeMap::<String,(f64,String)>::new();
+ for i in 0..6{
+  let id=ids[i].trim();let name=names[i].trim();
+  let ratio=if id.is_empty()&&name.is_empty()&&ratios[i].trim().is_empty(){0.0}else{valid_ratio(ratios[i])?};
+  if ratio==0.0{continue}
+  if id.is_empty()||name.is_empty()||name.contains("廃番"){return None}
+  total+=ratio;
+  let entry=weights.entry(id.to_owned()).or_insert((0.0,name.to_owned()));
+  if entry.1!=name{return None}
+  entry.0+=ratio;
+ }
+ if !total.is_finite()||total<=0.0{return None}
+ weights.into_iter().find(|(_,v)|v.0>total/2.0).map(|(id,(_,name))|(id,name))
 }
 fn profile_from_csv_fields(f:&[String])->Option<MaterialProfile>{
  if f.len()!=8&&f.len()!=15{return None}
@@ -129,7 +157,7 @@ fn profile_from_csv_fields(f:&[String])->Option<MaterialProfile>{
  let part_weight_raw=if f.len()==15{
   Some(f[14].trim().to_string()).filter(|w|!w.is_empty())
  }else{None};
- Some(MaterialProfile{details,part_weight_raw})
+ Some(MaterialProfile{details,part_weight_raw,main_material:None})
 }
 pub fn last_synced_age_secs()->Option<u64>{
  let path=output_path().ok()?;
@@ -137,9 +165,10 @@ pub fn last_synced_age_secs()->Option<u64>{
  modified.elapsed().ok().map(|d|d.as_secs())
 }
 pub fn schedule_material_profiles()->Arc<BTreeMap<String,MaterialProfile>>{
- static CACHE:OnceLock<Mutex<Option<(PathBuf,Option<SystemTime>,Arc<BTreeMap<String,MaterialProfile>>)>>>=OnceLock::new();
+ static CACHE:OnceLock<Mutex<Option<(PathBuf,(Option<SystemTime>,Option<SystemTime>),Arc<BTreeMap<String,MaterialProfile>>)>>>=OnceLock::new();
  let Ok(path)=output_path() else{return Arc::new(BTreeMap::new())};
- let mtime=fs::metadata(&path).ok().and_then(|m|m.modified().ok());
+ let sidecar=path.with_file_name("main-materials.json");
+ let mtime=(fs::metadata(&path).ok().and_then(|m|m.modified().ok()),fs::metadata(&sidecar).ok().and_then(|m|m.modified().ok()));
  let lock=CACHE.get_or_init(||Mutex::new(None));
  if let Ok(guard)=lock.lock(){
   if let Some((cached_path,cached_mtime,cached_map))=&*guard{
@@ -163,6 +192,18 @@ pub fn schedule_material_profiles()->Arc<BTreeMap<String,MaterialProfile>>{
   }else{map.insert(code,profile);}
  }
  for code in ambiguous{map.remove(&code);}
+ if let Some(metadata)=fs::read_to_string(sidecar).ok().and_then(|s|serde_json::from_str::<Value>(&s).ok()){
+  let expected=format!("{:x}",Sha256::digest(content.as_bytes()));
+  if metadata.get("csv_sha256").and_then(Value::as_str)==Some(expected.as_str()){
+   if let Some(ids)=metadata.get("identities").cloned().and_then(|v|serde_json::from_value::<BTreeMap<String,Option<(String,String)>>>(v).ok()){
+    for (parts,identity) in ids{
+     if let (Some(profile),Some((id,name)))=(map.get_mut(&parts),identity){
+      if !id.is_empty()&&profile.details.iter().any(|d|d.name==name){profile.main_material=Some((id,name));}
+     }
+    }
+   }
+  }
+ }
  let arc=Arc::new(map);
  if let Ok(mut guard)=lock.lock(){
   *guard=Some((path,mtime,Arc::clone(&arc)));
@@ -171,7 +212,14 @@ pub fn schedule_material_profiles()->Arc<BTreeMap<String,MaterialProfile>>{
 }
 #[cfg(test)]
 mod tests{
- use super::{parse_csv_line,profile_from_csv_fields};
+ use super::{parse_csv_line,profile_from_csv_fields,main_resin};
+ #[test]
+ fn exact_majority_resin_not_pigment(){
+  let names=["PP A".into(),"MB".into(),"".into(),"".into(),"".into(),"".into()];
+  assert_eq!(main_resin(&names,"9800|200|0|0|0|0","123|456||||"),Some(("123".into(),"PP A".into())));
+  assert_eq!(main_resin(&names,"5000|5000|0|0|0|0","123|456||||"),None);
+  assert_eq!(main_resin(&names,"9800|200|0|0|0|0","|456||||"),None);
+ }
  #[test]
  fn quoted_csv_material_names(){
   assert_eq!(parse_csv_line("\"22\",\"ABC\",\"PP, \"\"Grade A\"\"\""),

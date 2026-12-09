@@ -106,6 +106,7 @@ export function patchStampChanges(root){
   const header='<span class="chg stamp text-[11px] px-1.5 py-0.5">刻印替え</span>';
   s=once(s,header,header+'\n                    <span class="chg stamp-check text-[11px] px-1.5 py-0.5">刻印確認</span>','table header tag');
   s=once(s,header,header+'\n                    <span class="chg sample text-[11px] px-1.5 py-0.5">サンプル</span>','sample table header tag');
+   s=s.replaceAll("ev.types.includes('色替え')","(ev.types.includes('色替え') || ev.types.includes('樹脂替え'))");
   return s;
  });
 }

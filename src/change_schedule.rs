@@ -316,6 +316,18 @@ pub fn detect_change_types(
     prev_mold_alias: &str,
     cfg: &AliasConfig,
 ) -> Vec<String> {
+    detect_change_types_with_previous(prev_mold,prev_color,next_row,prev_stamp,prev_mold_alias,cfg,None)
+}
+
+fn detect_change_types_with_previous(
+    prev_mold: &str,
+    prev_color: &str,
+    next_row: &Value,
+    prev_stamp: &str,
+    prev_mold_alias: &str,
+    cfg: &AliasConfig,
+    previous_row: Option<&Value>,
+) -> Vec<String> {
     let mold_no = next_row.get("mold_no").and_then(Value::as_str).unwrap_or("");
     if mold_no.is_empty() {
         return Vec::new();
@@ -336,8 +348,18 @@ pub fn detect_change_types(
         if !next_stamp.is_empty() {
             types.push("刻印確認".to_string());
         }
-    } else if (!next_stamp.is_empty() || !prev_stamp.is_empty()) && next_stamp != prev_stamp {
-        types.push("刻印替え".to_string());
+    } else if prev_mold_alias.trim() == "丸穴" || next_mold_alias.trim() == "丸穴" {
+        // Exact part codes first; distinct legacy product names otherwise.
+        // A transition into or out of 丸穴 does not need a named stamp.
+        let different_product=previous_row.and_then(|pr|{
+            let a=pr.get("parts_no").and_then(Value::as_str).unwrap_or("").trim();
+            let b=next_row.get("parts_no").and_then(Value::as_str).unwrap_or("").trim();
+            if !a.is_empty()&&!b.is_empty(){return Some(a!=b)}
+            let normalize=|r:&Value|r.get("product_name").and_then(Value::as_str).unwrap_or("").chars().map(nfkc_ascii_char).filter(|ch|!ch.is_whitespace()).flat_map(char::to_uppercase).collect::<String>();
+            let a=normalize(pr);let b=normalize(next_row);
+            if !a.is_empty()&&!b.is_empty(){Some(a!=b)}else{None}
+        }).unwrap_or(next_stamp!=prev_stamp);
+        if different_product {types.push("刻印替え".to_string());}
     }
     types
 }
@@ -488,12 +510,24 @@ pub fn build_weekly_change_schedule(
             let cur_stamp = extract_stamp(row, alias_cfg);
             let cur_mold_alias = extract_mold_alias(row, alias_cfg);
 
-            let types = if let Some(ref pm) = prev_mold {
-                detect_change_types(pm, &prev_color, row, &prev_stamp, &prev_mold_alias, alias_cfg)
+            let mut types = if let Some(ref pm) = prev_mold {
+                detect_change_types_with_previous(pm, &prev_color, row, &prev_stamp, &prev_mold_alias, alias_cfg, prev_row)
             } else {
                 Vec::new()
             };
 
+            if !types.iter().any(|t|t=="型替え") {
+                if let Some(pr)=prev_row {
+                    let a=pr.get("parts_no").and_then(Value::as_str).unwrap_or("").trim();
+                    let b=row.get("parts_no").and_then(Value::as_str).unwrap_or("").trim();
+                    let before=pr.get("main_material_code").and_then(Value::as_str).unwrap_or("").trim();
+                    let after=row.get("main_material_code").and_then(Value::as_str).unwrap_or("").trim();
+                    if !a.is_empty()&&!b.is_empty()&&a!=b&&!before.is_empty()&&!after.is_empty()&&before!=after {
+                        let at=types.iter().position(|t|t=="刻印替え").unwrap_or(types.len());
+                        types.insert(at,"樹脂替え".into());
+                    }
+                }
+            }
             let p_mold = prev_mold.clone().unwrap_or_default();
             let p_row = prev_row;
             let p_mold_name = prev_mold_name.clone();
@@ -593,6 +627,8 @@ pub fn build_weekly_change_schedule(
                 "mold_no": mold_no,
                 "mold_name": row.get("mold_name").and_then(Value::as_str).unwrap_or(""),
                 "prev_color": p_color,
+                "prev_resin": p_row.and_then(|r|r.get("main_material_name")).and_then(Value::as_str).unwrap_or(""),
+                "cur_resin": row.get("main_material_name").and_then(Value::as_str).unwrap_or(""),
                 "cur_color": cur_color,
                 "prev_stamp": p_stamp,
                 "cur_stamp": cur_stamp,
@@ -691,7 +727,9 @@ mod tests {
             ],
             "mold": [
                 {"canonical": "ｲﾝﾅｰ小", "aliases": ["ｲﾝﾅｰ小"]},
-                {"canonical": "ｲﾝﾅｰset", "aliases": ["ｲﾝﾅｰset"]}
+                {"canonical": "ｲﾝﾅｰset", "aliases": ["ｲﾝﾅｰset"]},
+                {"canonical": "丸穴", "aliases": ["丸穴", "ROUND-HOLE"]},
+                {"canonical": "角穴", "aliases": ["角穴"]}
             ],
             "stamp": [
                 {"canonical": "刻印カインズ", "aliases": ["刻印カインズ", "刻印cainz"]},
@@ -733,6 +771,34 @@ mod tests {
     }
 
     #[test]
+    fn stamp_swap_only_for_confirmed_round_hole_mold() {
+        let cfg=sample_aliases();
+        let make=|mold:&str,name:&str,product:&str|json!({"mold_no":mold,"mold_name":name,"product_name":product});
+        let before="刻印カインズ";
+        let classify=|alias:&str,row:Value|detect_change_types("M1","",&row,before,alias,&cfg);
+        assert_eq!(classify("丸穴",make("M1","ROUND-HOLE","刻印Likeit")),vec!["刻印替え"]);
+        assert_eq!(classify("",make("M1","角穴","刻印Likeit")),Vec::<String>::new());
+        assert_eq!(classify("",make("M1","plain","刻印Likeit")),Vec::<String>::new());
+        assert_eq!(classify("丸穴",make("M1","plain","刻印Likeit")),vec!["刻印替え"]);
+        assert_eq!(classify("丸穴",make("M2","丸穴","刻印Likeit")),vec!["型替え","刻印確認"]);
+        assert_eq!(classify("丸穴",make("M2","丸穴","plain")),vec!["型替え"]);
+        assert_eq!(classify("丸穴",make("M1","角穴","刻印Likeit")),vec!["型替え","刻印確認"]);
+    }
+
+    #[test]
+    fn entering_and_leaving_round_hole_product_without_named_stamps() {
+        let cfg=sample_aliases();
+        let make=|parts:&str,name:&str|json!({"parts_no":parts,"mold_no":"M1","mold_name":"共通金型","product_name":name});
+        let a=make("P1","通常品A");let b=make("P2","丸穴品B");let c=make("P3","通常品C");
+        let classify=|prev:&Value,next:&Value|detect_change_types_with_previous("M1","",next,&extract_stamp(prev,&cfg),&extract_mold_alias(prev,&cfg),&cfg,Some(prev));
+        assert_eq!(classify(&a,&b),vec!["刻印替え"]);
+        assert_eq!(classify(&b,&c),vec!["刻印替え"]);
+        assert_eq!(classify(&c,&c),Vec::<String>::new());
+        assert_eq!(classify(&b,&b),Vec::<String>::new());
+        assert_eq!(classify(&b,&make("P4","丸穴品B")),vec!["刻印替え"]);
+    }
+
+    #[test]
     fn build_weekly_schedule_captures_mon_to_sun_changes_and_syncs_disk() {
         let cfg = sample_aliases();
         // Now = Wed 2026-11-25 10:00 JST -> 01:00 UTC
@@ -741,14 +807,14 @@ mod tests {
             "rows": [
                 {
                     "machine_no": 12, "sequence": 1, "order_no": "O1",
-                    "mold_no": "M-100", "mold_name": "TESTMOLD",
+                    "mold_no": "M-100", "mold_name": "TESTMOLD 丸穴",
                     "product_name": "ケースｲｵﾝW", "color": "",
                     "start_at": "2026-11-22 10:00:00", "end_at": "2026-11-23 09:00:00",
                     "material_names": ["PP"]
                 },
                 {
                     "machine_no": 12, "sequence": 2, "order_no": "O2",
-                    "mold_no": "M-100", "mold_name": "TESTMOLD",
+                    "mold_no": "M-100", "mold_name": "TESTMOLD 丸穴",
                     "product_name": "ケースﾌﾞﾗｯｸ 刻印cainz", "color": "",
                     "start_at": "2026-11-25 14:00:00", "end_at": "2026-11-26 14:00:00",
                     "material_names": ["ＡＢＳ樹脂"]
