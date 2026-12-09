@@ -60,7 +60,8 @@ test('Local Web uses HONSYA163 Windows self-hosted runner with no GitHub-hosted 
  assert.deepEqual(jobs,['[self-hosted, Windows, X64]','[self-hosted, Windows, X64]']);
  assert.match(web,/shell: powershell/);
  assert.match(web,/npx\.cmd playwright install chromium/);
- assert.match(web,/Compress-Archive/);
+ assert.doesNotMatch(web,/Compress-Archive/);
+ assert.equal([...web.matchAll(/package-web-zip\.ps1 -Version/g)].length,2);
  assert.doesNotMatch(web,/sudo |apt-get |ubuntu-24\.04|windows-latest/);
 });
 
@@ -80,8 +81,14 @@ test('PR validates the local web package without write permissions or publicatio
  const pr=web.slice(web.indexOf('  pr_verify:'),web.indexOf('\n  web:'));
  assert.match(pr,/contents: read/);
  assert.match(pr,/node local-vue\/scripts\/package-web\.mjs/);
- assert.match(pr,/Compress-Archive -Path 'web-package\/\*'/);
- assert.match(pr,/Expand-Archive -Path 'MICS-Web\.zip'/);
- assert.match(pr,/web_version -ne \$v/);
+ assert.match(pr,/package-web-zip\.ps1 -Version \$v/);
+ const packer=readFileSync(new URL('local-vue/scripts/package-web-zip.ps1',root),'utf8');
+ assert.match(packer,/CreateEntryFromFile/);
+ assert.match(packer,/\.Replace\('\\','\/'\)/);
+ assert.match(packer,/Assert-WebEntry \$name/);
+ assert.match(packer,/Expand-Archive -LiteralPath/);
+ assert.match(packer,/manifest\.web_version -ne \$Version/);
+ assert.match(packer,/WEB_ZIP_UPDATER_COMPATIBLE/);
+ assert.match(packer,/Get-FileHash/);
  assert.doesNotMatch(pr,/contents: write|action-gh-release|secrets\./);
 });

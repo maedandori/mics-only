@@ -6,3 +6,5 @@
 - Preserve Firebird read-only operation, lease protocol, MICS forecast and sync cadence when editing UI.
 - Japanese user-facing labels and messages; preserve technical identifiers, product data and SQL syntax.
 - Use literal replacement callbacks, validate edited files, retain all existing regression tests, and verify release assets before reporting success.
+
+- Windows Local Web packaging: use `local-vue/scripts/package-web-zip.ps1` for both PR and release. Explicit `/` ZIP entry paths and updater-compatible validation of the actual archive are mandatory. Windows `Compress-Archive` plus extraction alone is not a sufficient compatibility check. Never change an already published Web tag; bump the independent Web version for a correction.
