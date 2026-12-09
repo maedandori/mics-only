@@ -72,6 +72,19 @@ export function patchStampChanges(root){
    "!ev.types.includes('型替え') && !ev.types.includes('刻印替え') && !ev.types.includes('刻印確認')");
   // Avoid a duplicate !刻印確認 in the color-only filter.
   s=s.replaceAll("!ev.types.includes('刻印確認') && !ev.types.includes('刻印確認')","!ev.types.includes('刻印確認')");
+  // Sample milestones belong exclusively to the mold/stamp table.
+  const sampleTypes="ev.types.includes('サンプル') || ev.types.includes('サンプル終了')";
+  s=s.replaceAll("ev.types.includes('型替え') || ev.types.includes('刻印替え') || ev.types.includes('刻印確認')",
+    "ev.types.includes('型替え') || ev.types.includes('刻印替え') || ev.types.includes('刻印確認') || "+sampleTypes);
+  s=s.replaceAll("!ev.types.includes('型替え') && !ev.types.includes('刻印替え') && !ev.types.includes('刻印確認')",
+    "!ev.types.includes('型替え') && !ev.types.includes('刻印替え') && !ev.types.includes('刻印確認') && !ev.types.includes('サンプル') && !ev.types.includes('サンプル終了')");
+  // If the original template has an earlier explicit mold predicate, make
+  // the same override there too; otherwise the generic filter below handles it.
+  s=s.replaceAll("if (state.typeFilter === '型替え') return",
+    "if (state.typeFilter === '型替え' && ("+sampleTypes+")) return true;\n      if (state.typeFilter === '型替え') return");
+  const sampleFilter="if (state.typeFilter === '色替え')";
+  if(!s.includes(sampleFilter))throw Error('Missing sample filter anchor');
+  s=s.replace(sampleFilter,"if (state.typeFilter === '型替え' && ("+sampleTypes+")) return true;\n      if (state.typeFilter === 'サンプル') return "+sampleTypes+";\n      "+sampleFilter);
   const buttonEnd="              >刻印替え</button>";
   const newButton=[
    buttonEnd,
@@ -80,12 +93,19 @@ export function patchStampChanges(root){
    '                class="px-3 py-1.5 text-sm border-l border-slate-300 cursor-pointer transition-colors"',
    `                :class="state.typeFilter === '刻印確認' ? 'bg-teal-700 text-white font-semibold' : 'hover:bg-slate-50'"`,
    `                @click="state.typeFilter = '刻印確認'"`,
-   '              >刻印確認</button>'
+   '              >刻印確認</button>',
+   '              <button',
+   '                type="button"',
+   '                class="px-3 py-1.5 text-sm border-l border-slate-300 cursor-pointer transition-colors"',
+   `                :class="state.typeFilter === 'サンプル' ? 'bg-violet-700 text-white font-semibold' : 'hover:bg-slate-50'"`,
+   `                @click="state.typeFilter = 'サンプル'"`,
+   '              >サンプル</button>'
   ].join('\n');
   s=once(s,buttonEnd,newButton,'new stamp confirmation filter');
-  s=s.replaceAll("型替え・刻印替え","型替え・刻印替え・刻印確認");
+  s=s.replaceAll("型替え・刻印替え","型替え・刻印替え・刻印確認・サンプル");
   const header='<span class="chg stamp text-[11px] px-1.5 py-0.5">刻印替え</span>';
   s=once(s,header,header+'\n                    <span class="chg stamp-check text-[11px] px-1.5 py-0.5">刻印確認</span>','table header tag');
+  s=once(s,header,header+'\n                    <span class="chg sample text-[11px] px-1.5 py-0.5">サンプル</span>','sample table header tag');
   return s;
  });
 }
