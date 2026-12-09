@@ -60,13 +60,7 @@ jobs:
           $v=(Get-Content 'local-vue/web-release-version.txt' -Raw).Trim()
           node local-vue/scripts/package-web.mjs $v
           if($LASTEXITCODE -ne 0){throw 'Web package generation failed'}
-          Compress-Archive -Path 'web-package/*' -DestinationPath 'MICS-Web.zip' -Force
-          $target=Join-Path $env:RUNNER_TEMP ('mics-web-verify-'+$env:GITHUB_RUN_ID)
-          Expand-Archive -Path 'MICS-Web.zip' -DestinationPath $target -Force
-          $manifest=Get-Content (Join-Path $target 'web-manifest.json') -Raw | ConvertFrom-Json
-          if($manifest.web_version -ne $v){throw 'Web ZIP version mismatch'}
-          if(!(Test-Path (Join-Path $target 'index.html'))){throw 'Missing packaged index.html'}
-          Write-Output "WEB_PACKAGE_VALIDATED $v"
+          & ./local-vue/scripts/package-web-zip.ps1 -Version $v
 
   web:
     # Independent web release uses the HONSYA163 Windows runner, no hosted minutes.
@@ -118,7 +112,7 @@ jobs:
         run: |
           node local-vue/scripts/package-web.mjs $env:WEB_VERSION
           if($LASTEXITCODE -ne 0){throw 'Web package generation failed'}
-          Compress-Archive -Path 'web-package/*' -DestinationPath 'MICS-Web.zip' -Force
+          & ./local-vue/scripts/package-web-zip.ps1 -Version $env:WEB_VERSION
           if(!(Test-Path 'MICS-Web.zip')){throw 'Missing MICS-Web.zip'}
       - name: Refuse reuse of an immutable web tag
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
