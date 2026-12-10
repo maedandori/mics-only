@@ -1133,8 +1133,37 @@ fn inspect_database(c:&Config, password:&str, sql:Option<&str>) -> Result<String
     Ok(report)
 }
 
+// Candidate starts under the actual supervisor token and installed A/B path.
+// No config, lock, credentials, local listener, presence or Firebird until released.
+#[cfg(windows)]
+fn await_core_start_gate()->Result<(),String>{
+    let Some(token)=env::var_os("MICS_CORE_START_GATE") else{return Ok(())};
+    let token=token.to_str().ok_or("Invalid Core gate")?;
+    if env::var_os("MICS_SUPERVISED").is_none()||env::args().len()!=1||
+       token.is_empty()||token.len()>96||!token.bytes().all(|b|b.is_ascii_digit()||b==b'-'){
+        return Err("Invalid Core start gate".into())
+    }
+    let ready=core_data_path(&format!("core-gate-{token}.ready")).ok_or("Missing Core data path")?;
+    let permit=core_data_path(&format!("core-gate-{token}.go")).ok_or("Missing Core data path")?;
+    use std::io::Write;
+    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&ready).map_err(|e|e.to_string())?;
+    write!(file,"{}:{}",std::process::id(),env!("CARGO_PKG_VERSION")).map_err(|e|e.to_string())?;
+    file.sync_all().map_err(|e|e.to_string())?;drop(file);
+    let start=std::time::Instant::now();
+    while start.elapsed()<Duration::from_secs(180){
+        if fs::read_to_string(&permit).ok().as_deref()==Some(std::process::id().to_string().as_str()){
+            let _=fs::remove_file(&ready);let _=fs::remove_file(&permit);return Ok(())
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _=fs::remove_file(&ready);
+    Err("Core start gate expired without authorization".into())
+}
+
 fn main() {
     if env::args().any(|arg|arg=="--core-version"){println!("{}",env!("CARGO_PKG_VERSION"));return}
+    #[cfg(windows)]
+    if let Err(e)=await_core_start_gate(){eprintln!("{e}");std::process::exit(1)}
     #[cfg(windows)]
     let _core_lock=if env::args().len()==1 {
         use std::os::windows::fs::OpenOptionsExt;
