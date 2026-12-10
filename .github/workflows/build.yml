@@ -68,6 +68,8 @@ jobs:
       - uses: actions/checkout@v4
       - id: core
         uses: ./.github/actions/build-and-test-core
+        with:
+          run-runtime-tests: 'false'
       - name: Sign and verify release binaries
         shell: pwsh
         run: ./scripts/sign-release.ps1

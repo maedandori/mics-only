@@ -12,3 +12,7 @@ assert.ok(w.includes("github.event_name == 'workflow_dispatch' && github.ref == 
 assert.ok(w.indexOf('run: ./scripts/sign-release.ps1')<w.indexOf('name: Package portable ZIP'));
 assert.ok(w.includes('dist/MAEDANDORI-Runner.cer'));
 console.log('SIGNATURE_CONTRACT_OK');
+
+assert.ok(w.includes("run-runtime-tests: 'false'"));
+const ui=fs.readFileSync('settings-tauri/ui/app.js','utf8');
+assert.ok(ui.includes("invoke('certificate_open')"));

@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id),invoke=(name,args)=>window.__TAURI__.core.invoke(name,args);
 const fields=['enabled','display_name','agent_id','host','port','database','user','coordinator_url','interval_seconds','autostart','password','sync_token','coordinator_token'];
 const checks=new Set(['enabled','autostart']),secretKeys=['password','sync_token','coordinator_token'];
-const actions=['save','saveRestart','start','stop','restart','web','test','aliases','update','updateLauncher','updateSettings','updateCore','updateWeb','unblock','certificateCheck','runSql','exportSql'];
+const actions=['save','saveRestart','start','stop','restart','web','test','aliases','update','updateLauncher','updateSettings','updateCore','updateWeb','unblock','certificateCheck','certificateOpen','runSql','exportSql'];
 const headings={general:['一般設定','端末と予備機の動作を設定します。'],connection:['接続設定','データベースと調整サーバーを設定します。'],secrets:['認証情報','接続に必要な認証情報を安全に管理します。'],sync:['同期設定','同期間隔、別名・状態色を管理します。'],updates:['更新・ブロック解除','手動更新と公式ファイルのセキュリティ警告を管理します。'],traffic:['通信統計','Worker・WebSocket・Turso・Firebirdの時間別通信を確認します。'],sql:['データベース調査','読み取り専用でデータを確認・保存します。']};
 const modes={ACTIVE:'稼働中',STANDBY:'待機中',MIRROR_ONLY:'閲覧専用',OFFLINE:'未接続'};
 let ready=false,busy=false,updating=false,checking=false,componentId=null,componentStarted=0,componentKind=null;
@@ -34,6 +34,7 @@ $('unblock').addEventListener('click',()=>run(async()=>{
 }));
 async function refreshCertificate(){try{const r=await invoke('certificate_status');$('certificateStatus').textContent=(r.trusted?'証明書：インストール済み':'証明書：未インストール')+' / '+(r.signature_valid?'設定 EXE：署名有効':'設定 EXE：署名未確認')+' / 有効期限：'+r.expires}catch(e){$('certificateStatus').textContent=String(e)}}
 $('certificateCheck').addEventListener('click',()=>run(refreshCertificate));
+$('certificateOpen').addEventListener('click',()=>run(async()=>{if(!window.confirm('会社の管理者が別経路で証明書の拇印を確認済みですか？ Windows の証明書画面を開きます。自動登録は行いません。'))return;await invoke('certificate_open');say('証明書画面で拇印とインポート先を確認してください。')}));
 let polling=false;
 async function pollUpdate(){if(!updating||polling)return;polling=true;try{if(componentId){
  const s=await invoke('component_update_status');
