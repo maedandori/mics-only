@@ -38,7 +38,7 @@ try{
   $repo=Split-Path -Parent $PSScriptRoot
   $launcher=Join-Path $repo 'target/release/mics-only.exe'
   $settings=Join-Path $repo 'settings-tauri/target/release/mics-only-settings.exe'
-  $expectedLauncher='1.0.6'
+  $expectedLauncher='1.0.7'
   Probe-Version $launcher '--launcher-version' $expectedLauncher
   Probe-Version $settings '--settings-version' $ExpectedCore
   # Wrong version must fail, rather than accepting an empty file or exit code alone.
