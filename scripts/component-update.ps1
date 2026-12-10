@@ -1,6 +1,6 @@
 ﻿param(
  [Parameter(Mandatory=$true)][string]$Root,
- [ValidateSet('all','launcher','settings','web')][string]$Component='all',
+ [ValidateSet('all','launcher','settings','web','unblock')][string]$Component='all',
  [string]$RequestId='',
  [int]$SettingsPid=0,
  [string]$CurrentSettings='',
@@ -77,6 +77,76 @@ function Download-VerifiedRelease($release,[string]$assetName,[string]$destinati
  Invoke-WebRequest -UseBasicParsing -Uri $expectedUrl -OutFile $destination -TimeoutSec 180
  if((Get-Item -LiteralPath $destination).Length -ne [long]$asset.size -or (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ine ([string]$asset.digest).Substring(7)){throw 'Release SHA256/size mismatch'}
 }
+# Only remove the Internet origin mark after the exact file hash is verified.
+function Get-SafeExe([string]$path){
+ $item=Get-Item -LiteralPath $path -ErrorAction Stop
+ if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unsafe executable path'}
+ return $item
+}
+function Has-InternetMark([string]$path){
+ $null=Get-SafeExe $path
+ return @((Get-Item -LiteralPath $path -Stream * -ErrorAction Stop)|Where-Object Stream -eq 'Zone.Identifier').Count -gt 0
+}
+function Unblock-VerifiedExe([string]$path,[string]$expectedHash){
+ $null=Get-SafeExe $path
+ if($expectedHash -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $expectedHash){throw 'Executable SHA256 mismatch; Internet mark retained'}
+ if(Has-InternetMark $path){
+  Unblock-File -LiteralPath $path -ErrorAction Stop
+  if(Has-InternetMark $path){throw 'Internet mark could not be removed'}
+  return $true
+ }
+ return $false
+}
+function Read-VerifiedExeHashes([string]$zip){
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $archive=[IO.Compression.ZipFile]::OpenRead($zip)
+ $hashes=@{}
+ try{
+  foreach($name in @('mics-only.exe','mics-only-settings.exe','mics-core-a.exe','mics-core-b.exe')){
+   $entry=@($archive.Entries|Where-Object FullName -ceq $name)
+   if($entry.Count -ne 1 -or $entry[0].Length -le 0 -or $entry[0].Length -gt 60MB){continue}
+   $stream=$entry[0].Open();$sha=[Security.Cryptography.SHA256]::Create()
+   try{$hashes[$name]=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}finally{$sha.Dispose();$stream.Dispose()}
+  }
+ }finally{$archive.Dispose()}
+ return $hashes
+}
+function Unblock-InstalledReleaseFiles{
+ $names=@('mics-only.exe','mics-only-settings.exe','mics-core-a.exe','mics-core-b.exe')
+ $pending=@{}
+ foreach($name in $names){
+  $path=Join-Path $Root $name
+  if((Test-Path -LiteralPath $path -PathType Leaf) -and (Has-InternetMark $path)){$pending[$name]=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}
+ }
+ if(!$pending.Count){Set-UpdateStatus 'success' 'ブロック解除が必要なファイルはありません。';return}
+ $core=Read-JsonFile (Join-Path $data 'core-state.json')
+ $status=Read-JsonFile (Join-Path $data 'launcher-status.json')
+ $versions=@($CurrentSettings,$core.active.version,$core.previous.version,$status.core_version,$status.core_a_version,$status.core_b_version)|Where-Object{Valid-Version $_}|Select-Object -Unique -First 6
+ $releaseUrls=@($versions|ForEach-Object{"https://api.github.com/repos/maedandori/mics-only/releases/tags/v$_"})+@('https://api.github.com/repos/maedandori/mics-only/releases/latest')
+ $done=@();$errors=0
+ foreach($api in $releaseUrls){
+  if(!$pending.Count){break}
+  try{
+   $release=Invoke-RestMethod -Uri $api -Headers $headers -TimeoutSec 30
+   if($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^v\d+\.\d+\.\d+$'){throw 'Not a stable release'}
+   if($api -match '/tags/(v[0-9.]+)$' -and $release.tag_name -cne $Matches[1]){throw 'Release tag mismatch'}
+   $zip=Join-Path $stage ('verify-'+[guid]::NewGuid().ToString('N')+'.zip')
+   try{
+    Download-VerifiedRelease $release 'MICS-Only-Launcher-Windows.zip' $zip
+    $hashes=Read-VerifiedExeHashes $zip
+    foreach($name in @($pending.Keys)){
+     if($hashes[$name] -and $hashes[$name] -ieq $pending[$name]){
+      $null=Unblock-VerifiedExe (Join-Path $Root $name) $hashes[$name]
+      $done+=$name;$pending.Remove($name)
+     }
+    }
+   }finally{if(Test-Path -LiteralPath $zip){Remove-Item -LiteralPath $zip -Force}}
+  }catch{$errors++}
+ }
+ $message='解除済み: '+$(if($done.Count){$done -join ', '}else{'なし'})
+ if($pending.Count){Set-UpdateStatus 'failed' ($message+' / 未確認・未解除: '+(@($pending.Keys) -join ', ')+'。公式リリースとの一致を確認できませんでした。');return}
+ Set-UpdateStatus 'success' $message
+}
 function Probe-Version([string]$path,[string]$flag,[string]$expected){
  if($flag -notin @('--launcher-version','--settings-version')){throw 'Invalid component probe flag'}
  if(!(Valid-Version $expected)){throw 'Invalid expected component version'}
@@ -107,6 +177,8 @@ function Replace-Component([string]$name){
  try{
   if((Get-FileHash -LiteralPath $tmp).Hash -ne (Get-FileHash -LiteralPath $source).Hash){throw 'Component copy mismatch'}
   [IO.File]::Replace($tmp,$dest,(Join-Path $stage ($name+'.swap')))
+  # ReplaceFile can preserve old destination ADS. Verify the installed bytes before removing that mark.
+  $null=Unblock-VerifiedExe $dest (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
  }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
 }
 function Restore-Component([string]$name){
@@ -122,6 +194,14 @@ try{
  $lock=[IO.File]::Open((Join-Path $data 'component-update.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
  Set-UpdateStatus 'checking' '最新版を確認中…'
  $headers=@{'User-Agent'='mics-component-updater';'Accept'='application/vnd.github+json'}
+ if($Component -eq 'unblock'){
+  if($bootstrap){throw 'Explicit local action required'}
+  $stage=Join-Path $data ('component-stage-'+[guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $stage|Out-Null
+  Set-UpdateStatus 'checking' '公式リリースとファイルを照合中…'
+  Unblock-InstalledReleaseFiles
+  return
+ }
  if($Component -eq 'web'){
   $releases=Invoke-RestMethod -Uri 'https://api.github.com/repos/maedandori/mics-only/releases?per_page=50' -Headers $headers -TimeoutSec 30
   $release=@($releases|Where-Object{!$_.draft -and $_.tag_name -match '^(web-v|mw)\d+\.\d+\.\d+$' -and @($_.assets|Where-Object name -eq 'MICS-Web.zip').Count -eq 1}|Sort-Object { [version]($_.tag_name -replace '^(web-v|mw)','') } -Descending|Select-Object -First 1)
@@ -169,6 +249,11 @@ try{
    if((Get-FileHash -LiteralPath (Join-Path $Root 'mics-only-settings.exe')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $stage 'mics-only-settings.exe')).Hash){$updateSettings=$false}
    else{throw 'Installed Settings version unavailable; cannot guarantee no downgrade'}
   }
+ }
+ # The containing ZIP has already passed the official release size/SHA256 check.
+ foreach($name in @('mics-only.exe','mics-only-settings.exe')){
+  $file=Join-Path $stage $name
+  $null=Unblock-VerifiedExe $file (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
  }
  if($updateLauncher){Probe-Version (Join-Path $stage 'mics-only.exe') '--launcher-version' $manifest.launcher_version}
  if($updateSettings){Probe-Version (Join-Path $stage 'mics-only-settings.exe') '--settings-version' $manifest.settings_version}
