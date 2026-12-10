@@ -51,7 +51,7 @@ interval_seconds=30
   if(!$restarted -or (Get-Process -Id $oldCoreId -ErrorAction SilentlyContinue)){throw 'Cooperative drain did not exit before replacement'}
   $coreId=[int]$restarted.pid
   $status=Get-Content (Join-Path $root 'data/launcher-status.json') -Raw | ConvertFrom-Json
-  if($status.launcher_pid -ne $launcher.Id -or $status.launcher_version -ne '1.0.4'){throw 'Launcher identity/version status missing'}
+  if($status.launcher_pid -ne $launcher.Id -or $status.launcher_version -ne '1.0.5'){throw 'Launcher identity/version status missing'}
   $shutdown=Join-Path $root 'data/launcher-drain.request'
   Set-Content $shutdown -Value '0' -Encoding ascii
   Start-Sleep -Seconds 4
