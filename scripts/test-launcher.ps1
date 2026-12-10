@@ -36,6 +36,15 @@ interval_seconds=30
   if(!$core -or !$core.ok -or $core.mode -ne 'MIRROR_ONLY' -or $core.version -ne $state.active.version){throw 'Core failed to recover without launcher restart'}
   if(!$core.drain_supported){throw 'Cooperative drain capability not advertised'}
   $oldCoreId=[int]$core.pid
+  # Regression: old periodic/repair markers cannot initiate a GitHub download.
+  $request=Join-Path $root 'data/core-update.request'
+  Set-Content -LiteralPath $request -Value 'auto' -Encoding ascii
+  for($i=0;$i -lt 20 -and (Test-Path -LiteralPath $request);$i++){Start-Sleep -Milliseconds 250}
+  if(Test-Path -LiteralPath $request){throw 'Invalid update marker was not consumed'}
+  $h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2
+  if($h.pid -ne $oldCoreId){throw 'Invalid update request interrupted live Core'}
+  if((Get-Content (Join-Path $root 'data/launcher.log') -Raw) -match 'CORE_STAGED|CORE_DOWNLOAD_FAILED|CORE_NO_UPDATE'){throw 'Invalid marker initiated download'}
+
   # Real candidate EXE starts under the same non-shell Windows token.
   # It must acknowledge its exact PID before it can obtain the core lock.
   $token="$PID-123456789"
@@ -49,7 +58,7 @@ interval_seconds=30
     $info.UseShellExecute=$false
     $info.CreateNoWindow=$true
     $info.EnvironmentVariables['MICS_SUPERVISED']='1'
-    $info.EnvironmentVariables['MICS_LAUNCHER_VERSION']='1.0.5'
+    $info.EnvironmentVariables['MICS_LAUNCHER_VERSION']='1.0.6'
     $info.EnvironmentVariables['MICS_CORE_START_GATE']=$token
     $parked=[Diagnostics.Process]::Start($info)
     for($i=0;$i -lt 100 -and !(Test-Path $gateReady);$i++){
@@ -86,7 +95,7 @@ interval_seconds=30
   if(!$restarted -or (Get-Process -Id $oldCoreId -ErrorAction SilentlyContinue)){throw 'Cooperative drain did not exit before replacement'}
   $coreId=[int]$restarted.pid
   $status=Get-Content (Join-Path $root 'data/launcher-status.json') -Raw | ConvertFrom-Json
-  if($status.launcher_pid -ne $launcher.Id -or $status.launcher_version -ne '1.0.5'){throw 'Launcher identity/version status missing'}
+  if($status.launcher_pid -ne $launcher.Id -or $status.launcher_version -ne '1.0.6'){throw 'Launcher identity/version status missing'}
   $shutdown=Join-Path $root 'data/launcher-drain.request'
   Set-Content $shutdown -Value '0' -Encoding ascii
   Start-Sleep -Seconds 4

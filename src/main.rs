@@ -4,7 +4,6 @@ mod credentials;
 mod local_web;
 mod web_update;
 #[cfg(windows)] mod component_inventory;
-#[cfg(windows)] mod component_bootstrap;
 #[cfg(any(windows,test))]
 mod cleanup;
 mod schedule;
@@ -758,10 +757,6 @@ fn run(c: Config) -> Result<(), String> {
         local.set_poll_interval(CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed));
         TEL_MODE.store(3,Ordering::Relaxed);
         loop {
-            #[cfg(windows)] {
-                if component_bootstrap::requested(){component_bootstrap::quiesce();return Ok(())}
-                component_bootstrap::maybe_start();
-            }
             if core_drain_requested(){return Ok(())}
             drain_presence(&presence_inbox,&local);
             let mirror_sec=CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed);
@@ -812,13 +807,6 @@ fn run(c: Config) -> Result<(), String> {
     let presence_inbox=start_presence(&c,&coordinator_token,&local);
     let mut last_data_poll:Option<std::time::Instant>=None;
     loop {
-        #[cfg(windows)] {
-            if component_bootstrap::requested(){
-                clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);drop(firebird_conn.take());
-                component_bootstrap::quiesce();return Ok(())
-            }
-            component_bootstrap::maybe_start();
-        }
         if core_drain_requested(){
             clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
             drop(firebird_conn.take());return Ok(())
