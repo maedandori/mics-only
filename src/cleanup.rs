@@ -110,9 +110,37 @@ pub(crate) fn after_web_success(root:&Path,current:Option<&str>,previous:Option<
 #[cfg(test)]
 mod tests{
     use super::*;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static TEMP_SEQUENCE:AtomicU64=AtomicU64::new(0);
     fn temp()->std::path::PathBuf{
-        let p=std::env::temp_dir().join(format!("mics-cleanup-{}-{}",std::process::id(),SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir_all(p.join("data/traffic")).unwrap();fs::create_dir_all(p.join("www")).unwrap();p
+        // Windows clock resolution can give parallel tests the same timestamp.
+        // Atomically reserve a separate directory for every test, even after a stale run.
+        loop{
+            let seq=TEMP_SEQUENCE.fetch_add(1,Ordering::Relaxed);
+            let p=std::env::temp_dir().join(format!("mics-cleanup-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos(),seq));
+            match fs::create_dir(&p){
+                Ok(())=>{
+                    fs::create_dir_all(p.join("data/traffic")).unwrap();
+                    fs::create_dir_all(p.join("www")).unwrap();
+                    return p
+                }
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>panic!("cannot reserve cleanup test directory: {e}"),
+            }
+        }
+    }
+    #[test]fn parallel_cleanup_fixtures_are_isolated(){
+        let paths:Vec<_>=std::thread::scope(|scope|{
+            let jobs:Vec<_>=(0..16).map(|_|scope.spawn(temp)).collect();
+            jobs.into_iter().map(|job|job.join().unwrap()).collect()
+        });
+        let unique:std::collections::HashSet<_>=paths.iter().collect();
+        assert_eq!(unique.len(),paths.len());
+        for p in paths{
+            assert!(p.join("data/traffic").is_dir());
+            assert!(p.join("www").is_dir());
+            fs::remove_dir_all(p).unwrap();
+        }
     }
     fn bundle(root:&Path,name:&str){let p=root.join("www").join(name);fs::create_dir_all(&p).unwrap();fs::write(p.join("index.html"),"test").unwrap();}
     #[test]fn only_owned_expired_files_and_generations(){

@@ -175,7 +175,7 @@ fn save_traffic_csv(csv:String)->Result<String,String>{if csv.len()>1_000_000{re
 async fn traffic_stats(days:u64)->Result<Value,String>{tauri::async_runtime::spawn_blocking(move||traffic::snapshot(days)).await.map_err(|_|"通信統計を読み込めません。".into())}
 #[tauri::command]
 fn component_update(component:String)->Result<String,String>{
- if !["all","launcher","settings","web"].contains(&component.as_str()){return Err("不明な更新対象です。".into())}
+ if !["all","launcher","settings","web","unblock"].contains(&component.as_str()){return Err("不明な更新対象です。".into())}
  let dir=root()?;let data=dir.join("data");fs::create_dir_all(&data).map_err(|_|"更新フォルダーを作成できません。")?;
  let id=format!("{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
  let script=data.join(format!("component-helper-{id}.ps1"));
