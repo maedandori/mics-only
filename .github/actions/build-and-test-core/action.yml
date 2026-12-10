@@ -121,6 +121,9 @@ runs:
         if($LASTEXITCODE -ne 0){throw 'Tauri tests failed'}
         cargo build --release --manifest-path settings-tauri/Cargo.toml
         if($LASTEXITCODE -ne 0){throw 'Tauri build failed'}
+    - name: Verify embedded asInvoker manifest on all Windows EXEs
+      shell: pwsh
+      run: ./scripts/test-exe-manifests.ps1
     - name: Validate actual Launcher and Settings EXE version probes
       shell: powershell
       run: ./scripts/test-component-update.ps1 -VerifyBuiltExecutables -ExpectedCore '${{ steps.version.outputs.version }}'
