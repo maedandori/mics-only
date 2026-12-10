@@ -2,10 +2,10 @@
 const $=id=>document.getElementById(id),invoke=(name,args)=>window.__TAURI__.core.invoke(name,args);
 const fields=['enabled','display_name','agent_id','host','port','database','user','coordinator_url','interval_seconds','autostart','password','sync_token','coordinator_token'];
 const checks=new Set(['enabled','autostart']),secretKeys=['password','sync_token','coordinator_token'];
-const actions=['save','saveRestart','start','stop','restart','web','test','aliases','update','updateLauncher','updateSettings','updateCore','updateWeb','runSql','exportSql'];
-const headings={general:['一般設定','端末と予備機の動作を設定します。'],connection:['接続設定','データベースと調整サーバーを設定します。'],secrets:['認証情報','接続に必要な認証情報を安全に管理します。'],sync:['同期・更新','同期間隔、別名・状態色、バージョンを管理します。'],traffic:['通信統計','Worker・WebSocket・Turso・Firebirdの時間別通信を確認します。'],sql:['データベース調査','読み取り専用でデータを確認・保存します。']};
+const actions=['save','saveRestart','start','stop','restart','web','test','aliases','update','updateLauncher','updateSettings','updateCore','updateWeb','unblock','runSql','exportSql'];
+const headings={general:['一般設定','端末と予備機の動作を設定します。'],connection:['接続設定','データベースと調整サーバーを設定します。'],secrets:['認証情報','接続に必要な認証情報を安全に管理します。'],sync:['同期設定','同期間隔、別名・状態色を管理します。'],updates:['更新・ブロック解除','手動更新と公式ファイルのセキュリティ警告を管理します。'],traffic:['通信統計','Worker・WebSocket・Turso・Firebirdの時間別通信を確認します。'],sql:['データベース調査','読み取り専用でデータを確認・保存します。']};
 const modes={ACTIVE:'稼働中',STANDBY:'待機中',MIRROR_ONLY:'閲覧専用',OFFLINE:'未接続'};
-let ready=false,busy=false,updating=false,checking=false,componentId=null,componentStarted=0;
+let ready=false,busy=false,updating=false,checking=false,componentId=null,componentStarted=0,componentKind=null;
 function say(message,error=false){$('message').textContent=String(message);$('message').classList.toggle('error',error)}
 function controls(){for(const key of [...actions,...fields,'query','reveal'])$(key).disabled=!ready||busy||updating}
 function dirty(value){$('dirty').textContent=value?'未保存の変更があります':'保存済み'}
@@ -25,15 +25,19 @@ for(const id of ['runSql','exportSql'])$(id).addEventListener('click',()=>run(as
 $('updateCore').addEventListener('click',()=>run(async()=>{await invoke('start_update');updating=true;controls();say('Core の最新版を確認しています…')}));
 for(const [id,component] of [['update','all'],['updateLauncher','launcher'],['updateSettings','settings'],['updateWeb','web']]){
  $(id).addEventListener('click',()=>run(async()=>{
-  componentId=await invoke('component_update',{component});componentStarted=Date.now();updating=true;controls();say('更新の確認中…');
+  componentKind=component;componentId=await invoke('component_update',{component});componentStarted=Date.now();updating=true;controls();say('更新の確認中…');
  }));
 }
+$('unblock').addEventListener('click',()=>run(async()=>{
+ if(!window.confirm('公式リリースと一致する MICS-only EXE のインターネットマークのみ解除します。会社の許可を確認しましたか？'))return;
+ componentKind='unblock';componentId=await invoke('component_update',{component:'unblock'});componentStarted=Date.now();updating=true;controls();$('unblockResult').textContent='公式ファイルを検証中…';
+}));
 let polling=false;
 async function pollUpdate(){if(!updating||polling)return;polling=true;try{if(componentId){
  const s=await invoke('component_update_status');
  if(Date.now()-componentStarted>720000){componentId=null;updating=false;controls();say('更新状況を再確認してください。',true);return}
  if(s.id!==componentId){if(Date.now()-componentStarted>15000){componentId=null;updating=false;controls();say('別の更新が実行中か、更新の開始に失敗しました。',true)}return}
- $('updateMessage').textContent=s.message||s.status;say(s.message||s.status,s.status==='failed');
+ $(componentKind==='unblock'?'unblockResult':'updateMessage').textContent=s.message||s.status;say(s.message||s.status,s.status==='failed');
  if(s.status==='waiting-settings'){await invoke('component_close_settings',{id:componentId});return}
  if(['success','failed','requested'].includes(s.status)){componentId=null;updating=false;controls()}
  return
