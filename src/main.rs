@@ -14,6 +14,15 @@ mod mirror;
 mod cloud_socket;
 mod polling;
 mod traffic;
+mod lease_health;
+use lease_health::{Channel as HealthChannel,LeaseHealth};
+use std::sync::OnceLock;
+static LEASE_HEALTH: OnceLock<std::sync::Mutex<LeaseHealth>>=OnceLock::new();
+fn health<T>(f:impl FnOnce(&mut LeaseHealth)->T)->T{
+ let mut h=LEASE_HEALTH.get_or_init(||std::sync::Mutex::new(LeaseHealth::default())).lock().unwrap_or_else(|e|e.into_inner());f(&mut h)
+}
+fn observe_health(epoch:u64,channel:HealthChannel,ok:bool){health(|h|h.observe(epoch,channel,ok,std::time::Instant::now()));}
+fn set_health_epoch(epoch:u64){health(|h|h.set_epoch(epoch,std::time::Instant::now()));}
 use chrono::{DateTime, Utc};
 use rsfbclient::prelude::*;
 use serde::Deserialize;
@@ -153,7 +162,7 @@ fn presence(c:&Config,coordinator_token:&str,alias_ack:Option<i64>)->Result<Valu
    "update_failed_version":env::current_exe().ok().and_then(|p|p.parent().map(|dir|dir.join("data").join("update-blocked-version.txt"))).and_then(|p|fs::read_to_string(p).ok()).map(|v|v.trim().trim_start_matches("mo").trim_start_matches('v').to_owned())});
  let fb_ms=TEL_FB_ELAPSED_MS.load(Ordering::Relaxed);
  let cloud_ms=TEL_CLOUD_MS.load(Ordering::Relaxed);
- let mode_str=match TEL_MODE.load(Ordering::Relaxed){1=>"ACTIVE",2=>"STANDBY",3=>"MIRROR_ONLY",4=>"OFFLINE",_=>""};
+ let mode_str=match TEL_MODE.load(Ordering::Relaxed){1=>"ACTIVE",2=>"STANDBY",3=>"MIRROR_ONLY",4=>"OFFLINE",5=>"COOLDOWN",_=>""};
  let last_sync=TEL_LAST_SYNC_AT.lock().ok().and_then(|g|g.clone());
  payload["telemetry"]=json!({
   "poll_interval_seconds":TEL_POLL_SECONDS.load(Ordering::Relaxed),
@@ -210,6 +219,7 @@ thread_local!{
 // A cached lease remains a server grant, not a local election. Refresh only
 // when due or when the remaining time is too short to begin another operation.
 fn acquire(c: &Config, coordinator_token: &str) -> Result<Option<Lease>, String> {
+    if health(|h|h.cooldown(std::time::Instant::now())).is_some(){return Ok(None)}
     LEASE_CACHE.with(|cell|{
         let mut state=cell.borrow_mut();
         let now=std::time::Instant::now();
@@ -221,14 +231,14 @@ fn acquire(c: &Config, coordinator_token: &str) -> Result<Option<Lease>, String>
         if state.0.is_none()&&state.2.is_some_and(|at|at>now){return Ok(None)}
         // Never continue using a previous token after a failed renewal.
         *state=(None,None,None);
-        let payload=json!({"agent_id":c.agent_id,"role":"backup","ttl_seconds":60});
+        let payload=json!({"agent_id":c.agent_id,"role":"backup","ttl_seconds":60,"health_ready":true});
         let lease:Lease=match cloud_socket::call("lease",&payload,None){
             Some(result)=>serde_json::from_value(result?).map_err(|_|"Invalid socket lease response".to_string())?,
             None=>{
                 // The old HTTP server accepts only TTL=45; keep mixed versions safe.
                 let response=traffic::http("lease",true,||client().post(&format!("{}/lease",c.coordinator_url.trim_end_matches('/')))
                     .set("Authorization",&format!("Bearer {coordinator_token}"))
-                    .send_json(json!({"agent_id":c.agent_id,"role":"backup","ttl_seconds":45})))
+                    .send_json(json!({"agent_id":c.agent_id,"role":"backup","ttl_seconds":45,"health_ready":true})))
                     .map_err(|e|format!("LEASE_REQUEST_FAILED {e}"))?;
                 response.into_json().map_err(|_|"Invalid HTTP lease response".to_string())?
             }
@@ -244,6 +254,7 @@ fn acquire(c: &Config, coordinator_token: &str) -> Result<Option<Lease>, String>
     })
 }
 fn lease_wait_seconds()->u64{
+    if let Some(wait)=health(|h|h.cooldown(std::time::Instant::now())){return wait}
     LEASE_CACHE.with(|cell|{
         let state=cell.borrow();
         if let Some(at)=state.1{return 30u64.saturating_sub(at.elapsed().as_secs()).max(1)}
@@ -623,7 +634,9 @@ fn start_cloud_upload(c:Config,token:String,local:local_web::LocalState)->CloudJ
             if !live_rows.is_empty(){
                 let payload=json!({"source":"mics-data","persist":false,"sampled_at":job.sampled_at.clone(),"machines":live_rows.iter().map(|(_,_,m)|m.clone()).collect::<Vec<_>>()});
                 let started=std::time::Instant::now();
-                match upload(&c,&token,&job.lease,payload){
+                let result=upload(&c,&token,&job.lease,payload);
+                observe_health(job.lease.epoch,HealthChannel::Live,result.is_ok());
+                match result{
                     Ok(())=>{
                         TEL_CLOUD_MS.store(started.elapsed().as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);
                         if let Ok(mut g)=TEL_LAST_SYNC_AT.lock(){*g=Some(Utc::now().to_rfc3339());}
@@ -637,7 +650,9 @@ fn start_cloud_upload(c:Config,token:String,local:local_web::LocalState)->CloudJ
             if !persist_rows.is_empty()&&job.lease.valid(&c.agent_id){
                 let payload=json!({"source":"mics-data","persist":true,"sampled_at":job.sampled_at,"machines":persist_rows.iter().map(|(_,_,m)|m.clone()).collect::<Vec<_>>()});
                 let started=std::time::Instant::now();
-                match upload(&c,&token,&job.lease,payload){
+                let result=upload(&c,&token,&job.lease,payload);
+                observe_health(job.lease.epoch,HealthChannel::Persist,result.is_ok());
+                match result{
                     Ok(())=>{
                         TEL_CLOUD_MS.store(started.elapsed().as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);
                         if let Ok(mut g)=TEL_LAST_SYNC_AT.lock(){*g=Some(Utc::now().to_rfc3339());}
@@ -682,7 +697,9 @@ fn start_schedule_upload(c:Config,token:String)->ScheduleUploads{
                 eprintln!("MICS_SCHEDULE_UPLOAD_STALE retry_next_read");
                 continue
             }
-            match schedule::upload_if_changed(&c,&token,&job.lease,&job.cache,&mut state){
+            let result=schedule::upload_if_changed(&c,&token,&job.lease,&job.cache,&mut state);
+            observe_health(job.lease.epoch,HealthChannel::Schedule,result.is_ok());
+            match result{
                 Ok(true)=>println!("MICS_SCHEDULE_SYNC_OK"),
                 Ok(false)=>(),
                 Err(e)=>eprintln!("MICS_SCHEDULE_SYNC_FAILED {e}"),
@@ -813,8 +830,18 @@ fn run(c: Config) -> Result<(), String> {
         let standby_cfg_sec=CFG_STANDBY_MIRROR_SECONDS.load(Ordering::Relaxed);
         let mut next_wait=polling.production_seconds();
         let mut next_data_wait=polling.production_seconds();
+        // Stop renewing immediately on sustained failure. Let the existing fenced
+        // grant expire naturally after closing Firebird; no early overlapping read.
+        if let Some((reason,seconds))=health(|h|h.yield_now(std::time::Instant::now())){
+            drop(firebird_conn.take());previous_hash.clear();clear_cloud_job(&cloud_jobs);
+            schedule_uploads.set_epoch(0);last_data_poll=None;schedule_polled_at=None;
+            LEASE_CACHE.with(|cell|*cell.borrow_mut()=(None,None,None));
+            local.set_mode("COOLDOWN");TEL_MODE.store(5,Ordering::Relaxed);
+            local.record_sync(reason);eprintln!("LEASE_HEALTH_YIELD reason={reason} cooldown_seconds={seconds}");
+        }
         match acquire(&c, &coordinator_token) {
             Ok(Some(lease)) => {
+                set_health_epoch(lease.epoch);
                 schedule_uploads.set_epoch(lease.epoch);
                 local.set_mode("ACTIVE");
                 TEL_MODE.store(1,Ordering::Relaxed);
@@ -851,6 +878,7 @@ fn run(c: Config) -> Result<(), String> {
                 TEL_FB_ELAPSED_MS.store(elapsed.as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);
                 TEL_FB_OK.store(if read_ok{2}else{1},Ordering::Relaxed);
                 traffic::firebird("production",elapsed,read_ok);
+                observe_health(lease.epoch,HealthChannel::Production,read_ok);
                 if polling.observe(elapsed,read_ok){
                     local.set_poll_interval(polling.production_seconds());
                     println!("FIREBIRD_ADAPTIVE interval={}s elapsed={}ms success={}",polling.production_seconds(),elapsed.as_millis(),read_ok);
@@ -885,6 +913,7 @@ fn run(c: Config) -> Result<(), String> {
                     Err(e) => {local.record_sync("READ_FAILED");eprintln!("MICS_READ_FAILED {e}");},
                 }
                 } // production_due
+                if health(|h|h.reason(std::time::Instant::now())).is_some(){continue}
                 if core_drain_requested(){
                     clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                     drop(firebird_conn.take());return Ok(())
@@ -947,8 +976,10 @@ fn run(c: Config) -> Result<(), String> {
                 next_wait=next_data_wait.min(lease_wait_seconds());
             }
             Ok(None) => {
-                local.set_mode("STANDBY");
-                TEL_MODE.store(2,Ordering::Relaxed);
+                set_health_epoch(0);
+                let cooling=health(|h|h.cooldown(std::time::Instant::now())).is_some();
+                local.set_mode(if cooling{"COOLDOWN"}else{"STANDBY"});
+                TEL_MODE.store(if cooling{5}else{2},Ordering::Relaxed);
                 local.set_poll_interval(standby_cfg_sec);
                 TEL_POLL_SECONDS.store(standby_cfg_sec,Ordering::Relaxed);
                 firebird_conn=None;
@@ -968,7 +999,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_uploads.set_epoch(0); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { set_health_epoch(0);local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_uploads.set_epoch(0); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));
