@@ -48,7 +48,7 @@ jobs:
           Copy-Item www -Destination release-package/www -Recurse
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $v = '${{ steps.core.outputs.version }}'
-          @{launcher_version='1.0.5';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
+          @{launcher_version='1.0.6';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
           Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
           New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
           Copy-Item target/release/mics-core.exe core-package/
@@ -68,25 +68,9 @@ jobs:
       - id: core
         uses: ./.github/actions/build-and-test-core
       - name: Package portable ZIP
-        env:
-          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        # Unsigned internal distribution; embedded asInvoker manifest verified in CI.
         shell: pwsh
         run: |
-          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
-            $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-            if ($null -eq $signtool) { throw 'signtool.exe not found on runner' }
-            $pfxPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
-            try {
-              foreach ($bin in @('target/release/mics-only.exe','target/release/mics-core.exe','settings-tauri/target/release/mics-only-settings.exe')) {
-                & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $bin
-                if ($LASTEXITCODE -ne 0) { throw "Code signing failed for $bin" }
-              }
-            } finally {
-              Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
-            }
-          }
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
           Copy-Item target/release/mics-core.exe release-package/mics-core-a.exe
@@ -97,7 +81,7 @@ jobs:
           Copy-Item www -Destination release-package/www -Recurse
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $v = '${{ steps.core.outputs.version }}'
-          @{launcher_version='1.0.5';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
+          @{launcher_version='1.0.6';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
           Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
           New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
           Copy-Item target/release/mics-core.exe core-package/
@@ -123,7 +107,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.core.outputs.version }}
-          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.5
+          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.6
           target_commitish: ${{ github.sha }}
           draft: false
           prerelease: false
