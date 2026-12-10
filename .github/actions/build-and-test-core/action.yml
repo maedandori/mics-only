@@ -101,7 +101,7 @@ runs:
       shell: powershell
       run: |
         $tokens=$null; $errors=$null
-        foreach($file in @('scripts/component-update.ps1','scripts/component-bootstrap-start.ps1','scripts/test-component-update.ps1')){
+        foreach($file in @('scripts/component-update.ps1','scripts/component-bootstrap-start.ps1','scripts/test-component-update.ps1','scripts/build-signed-local.ps1')){
           $tokens=$null; $errors=$null
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)|Out-Null
           if($errors.Count){$errors|Format-List;throw "Component helper parser failed: $file"}
