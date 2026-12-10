@@ -58,7 +58,7 @@ interval_seconds=30
     $info.UseShellExecute=$false
     $info.CreateNoWindow=$true
     $info.EnvironmentVariables['MICS_SUPERVISED']='1'
-    $info.EnvironmentVariables['MICS_LAUNCHER_VERSION']='1.0.7'
+    $info.EnvironmentVariables['MICS_LAUNCHER_VERSION']='1.0.8'
     $info.EnvironmentVariables['MICS_CORE_START_GATE']=$token
     $parked=[Diagnostics.Process]::Start($info)
     for($i=0;$i -lt 100 -and !(Test-Path $gateReady);$i++){
@@ -95,7 +95,7 @@ interval_seconds=30
   if(!$restarted -or (Get-Process -Id $oldCoreId -ErrorAction SilentlyContinue)){throw 'Cooperative drain did not exit before replacement'}
   $coreId=[int]$restarted.pid
   $status=Get-Content (Join-Path $root 'data/launcher-status.json') -Raw | ConvertFrom-Json
-  if($status.launcher_pid -ne $launcher.Id -or $status.launcher_version -ne '1.0.7'){throw 'Launcher identity/version status missing'}
+  if($status.launcher_pid -ne $launcher.Id -or $status.launcher_version -ne '1.0.8'){throw 'Launcher identity/version status missing'}
   $shutdown=Join-Path $root 'data/launcher-drain.request'
   Set-Content $shutdown -Value '0' -Encoding ascii
   Start-Sleep -Seconds 4

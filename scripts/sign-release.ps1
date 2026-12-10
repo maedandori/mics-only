@@ -1,0 +1,18 @@
+param([string]$CertificatePath = 'C:\CodeSigning\MAEDANDORI-Runner.cer')
+$ErrorActionPreference = 'Stop'
+$thumb = '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3'
+$cert = Get-Item "Cert:\LocalMachine\My\$thumb"
+$public = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($CertificatePath)
+if (!$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date) -or $public.Thumbprint -ne $thumb) { throw 'Signing certificate unavailable or mismatch' }
+if (!(Test-Path "Cert:\LocalMachine\Root\$thumb") -or !(Test-Path "Cert:\LocalMachine\TrustedPublisher\$thumb")) { throw 'Signing certificate not trusted on release runner' }
+$tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -File | Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } | Sort-Object FullName -Descending | Select-Object -First 1
+if (!$tool) { throw 'SignTool x64 missing' }
+foreach ($path in @('target/release/mics-only.exe','target/release/mics-core.exe','settings-tauri/target/release/mics-only-settings.exe')) {
+    $exe = (Resolve-Path -LiteralPath $path).Path
+    & $tool.FullName sign /sm /s My /sha1 $thumb /fd SHA256 $exe
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed: $path" }
+    & $tool.FullName verify /pa $exe
+    if ($LASTEXITCODE -ne 0) { throw "Verification failed: $path" }
+    $sig = Get-AuthenticodeSignature -LiteralPath $exe
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw "Unexpected signature: $path" }
+}

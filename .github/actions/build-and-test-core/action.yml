@@ -1,4 +1,8 @@
 name: Build and Test MICS Only Core
+inputs:
+  run-runtime-tests:
+    description: Run tests that may open local services or execute binaries
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -6,6 +10,9 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
+    - name: Validate local signed build JSON in Windows PowerShell 5.1
+      shell: powershell
+      run: ./scripts/build-signed-local.ps1 -ValidateOnly
     - name: Verify Rust, frontend, and release versions match
       id: version
       shell: pwsh
@@ -87,6 +94,7 @@ runs:
       shell: pwsh
       run: node --test local-vue/tests/japanese-ui.test.mjs local-vue/tests/shared-schedule-core.test.mjs local-vue/tests/workflow-routing.test.mjs
     - name: Test Rust
+      if: inputs.run-runtime-tests == 'true'
       shell: pwsh
       run: cargo test
     - name: Compile Windows EXEs
@@ -96,15 +104,19 @@ runs:
       shell: powershell
       run: |
         $tokens=$null; $errors=$null
-        foreach($file in @('scripts/component-update.ps1','scripts/component-bootstrap-start.ps1','scripts/test-component-update.ps1')){
+        foreach($file in @('scripts/component-update.ps1','scripts/component-bootstrap-start.ps1','scripts/test-component-update.ps1','scripts/build-signed-local.ps1')){
           $tokens=$null; $errors=$null
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)|Out-Null
           if($errors.Count){$errors|Format-List;throw "Component helper parser failed: $file"}
         }
         ./scripts/test-component-update.ps1
     - name: Verify Windows launcher recovery and child lifetime
+      if: inputs.run-runtime-tests == 'true'
       shell: pwsh
       run: ./scripts/test-launcher.ps1
+    - name: Verify offline signature release contract
+      shell: pwsh
+      run: node scripts/test-release-signature-contract.mjs
     - name: Verify bottom update menu and explicit unblock control
       shell: pwsh
       run: node scripts/test-settings-update-menu.mjs
@@ -120,14 +132,17 @@ runs:
         $tokens=$null;$errors=$null
         [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path settings-tauri/src/process.ps1),[ref]$tokens,[ref]$errors)|Out-Null
         if($errors.Count){throw ($errors|Out-String)}
-        cargo test --manifest-path settings-tauri/Cargo.toml
-        if($LASTEXITCODE -ne 0){throw 'Tauri tests failed'}
+        if ('${{ inputs.run-runtime-tests }}' -eq 'true') {
+          cargo test --manifest-path settings-tauri/Cargo.toml
+          if($LASTEXITCODE -ne 0){throw 'Tauri tests failed'}
+        }
         cargo build --release --manifest-path settings-tauri/Cargo.toml
         if($LASTEXITCODE -ne 0){throw 'Tauri build failed'}
     - name: Verify embedded asInvoker manifest on all Windows EXEs
       shell: pwsh
       run: ./scripts/test-exe-manifests.ps1
     - name: Validate actual Launcher and Settings EXE version probes
+      if: inputs.run-runtime-tests == 'true'
       shell: powershell
       run: ./scripts/test-component-update.ps1 -VerifyBuiltExecutables -ExpectedCore '${{ steps.version.outputs.version }}'
     - name: Validate updater script syntax

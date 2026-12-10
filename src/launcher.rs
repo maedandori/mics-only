@@ -17,7 +17,7 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.7";
+    const LAUNCHER_VERSION:&str="1.0.8";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
@@ -234,6 +234,16 @@ mod windows {
             Err(e)=>Err(format!("Cannot remove verified Core Internet mark: {e}")),
         }
     }
+    fn verify_release_signature(path:&Path)->Result<(),String>{
+        let powershell=PathBuf::from(env::var_os("SystemRoot").ok_or("SystemRoot missing")?).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut child=Command::new(powershell).args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; $sig=Get-AuthenticodeSignature -LiteralPath $env:MICS_SIGNED_EXE; if($sig.Status -ne 'Valid' -or !$sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3'){throw 'MAEDANDORI signature invalid or certificate not trusted'}"#]).env("MICS_SIGNED_EXE",path).creation_flags(NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?;
+        let start=Instant::now();
+        loop{
+            if let Some(status)=child.try_wait().map_err(err)?{return if status.success(){Ok(())}else{Err("Core signature invalid or MAEDANDORI certificate not trusted".into())}}
+            if start.elapsed()>Duration::from_secs(30){let _=child.kill();let _=child.wait();return Err("Core signature verification timed out".into())}
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
     fn download(root:&Path,installed:&str,repair:bool)->Result<Option<Staged>,String>{
         let agent=ureq::AgentBuilder::new().timeout(Duration::from_secs(180)).build();
         let r:Value=agent.get("https://api.github.com/repos/maedandori/mics-only/releases/latest").set("User-Agent","mics-only-launcher").call().map_err(err)?.into_json().map_err(err)?;
@@ -267,6 +277,7 @@ mod windows {
             if start.elapsed()>Duration::from_secs(90){let _=unzip.kill();let _=unzip.wait();return Err("Core extraction timed out".into())}thread::sleep(Duration::from_millis(200));}
         let core=output.join("mics-core.exe");
         let core_hash:[u8;32]=Sha256::digest(fs::read(&core).map_err(err)?).into();
+        verify_release_signature(&core)?;
         unblock_verified(&core,&core_hash)?;
         if binary_version(&core)?!=tag{return Err("Core binary version mismatch".into())}
         if !output.join(format!("www/vue-v{tag}/index.html")).is_file(){return Err("Core web template missing".into())}

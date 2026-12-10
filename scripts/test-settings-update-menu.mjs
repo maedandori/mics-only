@@ -5,7 +5,7 @@ const js=fs.readFileSync('settings-tauri/ui/app.js','utf8');
 const tabs=Array.from(html.matchAll(/data-tab="([^"]+)"/g),m=>m[1]);
 assert.deepEqual(tabs,['general','connection','secrets','sync','traffic','sql','updates']);
 const panel=html.split('id="updates"')[1].split('</section>')[0];
-for(const id of ['update','updateLauncher','updateSettings','updateCore','updateWeb','unblock','unblockResult']){
+for(const id of ['update','updateLauncher','updateSettings','updateCore','updateWeb','unblock','unblockResult','certificateCheck','certificateStatus','certificateOpen']){
  assert.ok(panel.includes('id="'+id+'"'),id);
  assert.equal(html.split('id="'+id+'"').length,2,id);
 }

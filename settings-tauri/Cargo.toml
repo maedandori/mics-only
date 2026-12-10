@@ -1,6 +1,6 @@
 [package]
 name = "mics-only-settings"
-version = "0.2.91"
+version = "0.2.92"
 edition = "2021"
 [features]
 default = ["custom-protocol"]

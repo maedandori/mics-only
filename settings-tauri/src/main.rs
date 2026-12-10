@@ -198,6 +198,24 @@ fn component_close_settings(app:tauri::AppHandle,id:String)->Result<(),String>{
  if s["id"].as_str()==Some(id.as_str())&&s["status"]=="waiting-settings"&&s["settings_pid"].as_u64()==Some(std::process::id() as u64){app.exit(0);Ok(())}
  else{Err("設定の更新準備が完了していません。".into())}
 }
+// Inspect trust without silently installing a certificate from an update.
+#[tauri::command]
+async fn certificate_status()->Result<Value,String>{
+ let ps=PathBuf::from(env::var_os("SystemRoot").ok_or("SystemRoot missing")?).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+ let output=Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; $t='75E0C9C6982A59BE9C4DABC725807A70CBF53DD3'; $r=Get-Item "Cert:\LocalMachine\Root\$t" -ErrorAction SilentlyContinue; $p=Get-Item "Cert:\LocalMachine\TrustedPublisher\$t" -ErrorAction SilentlyContinue; $s=Get-AuthenticodeSignature -LiteralPath $env:MICS_SETTINGS_EXE; @{trusted=([bool]$r -and [bool]$p -and $r.NotAfter -gt (Get-Date) -and $p.NotAfter -gt (Get-Date)); signature_valid=($s.Status -eq 'Valid' -and $s.SignerCertificate.Thumbprint -eq $t); expires=$(if($r){$r.NotAfter.ToString('yyyy-MM-dd')}else{'2031-12-11'})}|ConvertTo-Json -Compress"#]).env("MICS_SETTINGS_EXE",env::current_exe().map_err(|e|e.to_string())?).creation_flags(NO_WINDOW).output().map_err(|e|e.to_string())?;
+ if !output.status.success(){return Err("証明書の状態を確認できません。".into())}
+ serde_json::from_slice(&output.stdout).map_err(|_|"証明書の状態を読み込めません。".into())
+}
+// Open the Windows certificate dialog only for the pinned public CER.
+#[tauri::command]
+async fn certificate_open()->Result<(),String>{
+ let file=root()?.join("MAEDANDORI-Runner.cer");
+ if !file.is_file(){return Err("MAEDANDORI-Runner.cer を公式リリースから取得し、別途確認して設定 EXE と同じフォルダーに保存してください。".into())}
+ let ps=PathBuf::from(env::var_os("SystemRoot").ok_or("SystemRoot missing")?).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+ let output=Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; $c=New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($env:MICS_PUBLIC_CER); if($c.Thumbprint -ne '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3' -or $c.HasPrivateKey){throw 'Unexpected certificate'}; Start-Process -FilePath $env:MICS_PUBLIC_CER"#]).env("MICS_PUBLIC_CER",&file).creation_flags(NO_WINDOW).output().map_err(|e|e.to_string())?;
+ if !output.status.success(){return Err("証明書を開けません。拇印とファイルを確認してください。".into())}
+ Ok(())
+}
 fn main(){
  let args:Vec<_>=env::args_os().skip(1).collect();
  if args.len()==1&&args[0]=="--settings-version"{println!("{VERSION}");return}
@@ -209,7 +227,7 @@ fn main(){
   }else{Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"version file path required"))};
   std::process::exit(if result.is_ok(){0}else{2});
  }
- let result=tauri::Builder::default().manage(Tracker::default()).invoke_handler(tauri::generate_handler![traffic_stats,save_traffic_csv,load_settings,save_settings,agent_status,agent_action,connection_test,sync_aliases,inspect_sql,update_state,start_update,close_after_update,component_update,component_update_status,component_close_settings]).run(tauri::generate_context!());
+ let result=tauri::Builder::default().manage(Tracker::default()).invoke_handler(tauri::generate_handler![traffic_stats,save_traffic_csv,load_settings,save_settings,agent_status,agent_action,connection_test,sync_aliases,inspect_sql,update_state,start_update,close_after_update,component_update,component_update_status,component_close_settings,certificate_status,certificate_open]).run(tauri::generate_context!());
  if result.is_err(){if let Ok(dir)=root(){let _=fs::write(dir.join("mics-only-settings-startup.log"),"設定画面を起動できません。Microsoft Edge WebView2 Runtime を確認してください。\n");}}
 }
 #[cfg(test)]
