@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path (Join-Path $PSScriptRoot 'component-update.ps1')),[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Component helper syntax failed'}
-$names=@('Replace-Component','Restore-Component','Set-UpdateStatus','Read-JsonFile','Valid-Version','Installed-SettingsVersion','Needs-VersionUpdate','Probe-Version')
+$names=@('Replace-Component','Restore-Component','Set-UpdateStatus','Read-JsonFile','Valid-Version','Installed-SettingsVersion','Needs-VersionUpdate','Probe-Version','Get-SafeExe','Has-InternetMark','Unblock-VerifiedExe','Read-VerifiedExeHashes')
 foreach($name in $names){
  $fn=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true))
  if($fn.Count -ne 1){throw "Missing unique helper function: $name"}
@@ -25,6 +25,29 @@ try{
  Restore-Component 'mics-only.exe'
  if([IO.File]::ReadAllText($old) -ne 'old launcher'){throw 'Rollback failed'}
  if([IO.File]::ReadAllText((Join-Path $Root 'mics.ini')) -ne 'preserve config'){throw 'Configuration changed'}
+ # Actual NTFS mark regression: a mismatch must preserve the mark, a verified
+ # match may remove only that stream without changing bytes or unrelated files.
+ $verified=Join-Path $Root 'mics-core-a.exe'
+ $unknown=Join-Path $Root 'other.exe'
+ [IO.File]::WriteAllText($verified,'verified content')
+ [IO.File]::WriteAllText($unknown,'unrelated content')
+ foreach($file in @($verified,$unknown)){Set-Content -LiteralPath $file -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" -Encoding ascii}
+ $hash=(Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash
+ $refused=$false
+ try{$null=Unblock-VerifiedExe $verified ('0'*64)}catch{$refused=$true}
+ if(!$refused -or !(Has-InternetMark $verified)){throw 'Unverified file was unblocked'}
+ if(!(Unblock-VerifiedExe $verified $hash) -or (Has-InternetMark $verified)){throw 'Verified file mark was not removed'}
+ if((Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash -ne $hash -or !(Has-InternetMark $unknown)){throw 'Unblock altered file content or unrelated mark'}
+ if(Unblock-VerifiedExe $verified $hash){throw 'Already clean file falsely reported as unblocked'}
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $zip=Join-Path $stage 'test.zip'
+ $archive=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
+ try{
+  foreach($file in @($verified,$unknown)){[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file,(Split-Path -Leaf $file))|Out-Null}
+ }finally{$archive.Dispose()}
+ $hashes=Read-VerifiedExeHashes $zip
+ if($hashes.Count -ne 1 -or $hashes['mics-core-a.exe'] -ine $hash -or $hashes.ContainsKey('other.exe')){throw 'Unblock verification ZIP allowlist failed'}
+ Write-Host 'VERIFIED_EXE_UNBLOCK_OK'
  $statusPath=Join-Path $Root 'status.json';$RequestId='123-456';$Component='all';$SettingsPid=0
  Set-UpdateStatus 'checking' 'test first'
  Set-UpdateStatus 'waiting-settings' 'test second'
