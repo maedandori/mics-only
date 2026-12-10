@@ -36,6 +36,41 @@ interval_seconds=30
   if(!$core -or !$core.ok -or $core.mode -ne 'MIRROR_ONLY' -or $core.version -ne $state.active.version){throw 'Core failed to recover without launcher restart'}
   if(!$core.drain_supported){throw 'Cooperative drain capability not advertised'}
   $oldCoreId=[int]$core.pid
+  # Real candidate EXE starts under the same non-shell Windows token.
+  # It must acknowledge its exact PID before it can obtain the core lock.
+  $token="$PID-123456789"
+  $gateReady=Join-Path $root "data/core-gate-$token.ready"
+  $gateGo=Join-Path $root "data/core-gate-$token.go"
+  $parked=$null
+  try{
+    $info=New-Object Diagnostics.ProcessStartInfo
+    $info.FileName=Join-Path $root 'mics-core-b.exe'
+    $info.WorkingDirectory=$root
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.EnvironmentVariables['MICS_SUPERVISED']='1'
+    $info.EnvironmentVariables['MICS_LAUNCHER_VERSION']='1.0.5'
+    $info.EnvironmentVariables['MICS_CORE_START_GATE']=$token
+    $parked=[Diagnostics.Process]::Start($info)
+    for($i=0;$i -lt 100 -and !(Test-Path $gateReady);$i++){
+      if($parked.HasExited){throw 'Candidate exited before acknowledging start gate'}
+      Start-Sleep -Milliseconds 100
+    }
+    if(!(Test-Path $gateReady) -or (Get-Content $gateReady -Raw) -cne "$($parked.Id):$($state.active.version)"){throw 'Candidate startup gate PID/version mismatch'}
+    # A wrong permit must not release the candidate or disrupt the live Core.
+    [IO.File]::WriteAllText($gateGo,'0')
+    Start-Sleep -Seconds 2
+    $h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2
+    if($parked.HasExited -or $h.pid -ne $oldCoreId -or $h.mode -ne 'MIRROR_ONLY'){throw 'Parked candidate disrupted the active Core'}
+    # Simulate a denied/aborted candidate: the live Core must stay online.
+    $parked.Kill()
+    if(!$parked.WaitForExit(5000)){throw 'Candidate did not terminate'}
+    $h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2
+    if($h.pid -ne $oldCoreId){throw 'Candidate failure changed the active Core'}
+  }finally{
+    if($parked -and !$parked.HasExited){$parked.Kill();$parked.WaitForExit()}
+    Remove-Item $gateReady,$gateGo -Force -ErrorAction SilentlyContinue
+  }
   # Wrong PID must not stop the healthy Core.
   Set-Content (Join-Path $root 'data/core-drain.request') -Value '0' -Encoding ascii
   Start-Sleep -Seconds 6
