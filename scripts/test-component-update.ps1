@@ -39,6 +39,7 @@ try{
  if(!(Unblock-VerifiedExe $verified $hash) -or (Has-InternetMark $verified)){throw 'Verified file mark was not removed'}
  if((Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash -ne $hash -or !(Has-InternetMark $unknown)){throw 'Unblock altered file content or unrelated mark'}
  if(Unblock-VerifiedExe $verified $hash){throw 'Already clean file falsely reported as unblocked'}
+ Add-Type -AssemblyName System.IO.Compression
  Add-Type -AssemblyName System.IO.Compression.FileSystem
  $zip=Join-Path $stage 'test.zip'
  $archive=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
