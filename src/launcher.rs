@@ -12,18 +12,18 @@ mod windows {
     use serde_json::{json,Value};
     use sha2::{Digest,Sha256};
     use std::{env,fs,io::{Read,Write},path::{Path,PathBuf},process::{Child,Command,Stdio},thread,time::{Duration,Instant},sync::mpsc};
-    use std::os::windows::{fs::OpenOptionsExt,io::AsRawHandle,process::CommandExt};
+    use std::os::windows::{fs::{OpenOptionsExt,MetadataExt},io::AsRawHandle,process::CommandExt};
     use windows_sys::Win32::{Foundation::{CloseHandle,HANDLE},System::JobObjects::{CreateJobObjectW,SetInformationJobObject,AssignProcessToJobObject,JobObjectExtendedLimitInformation,JOBOBJECT_EXTENDED_LIMIT_INFORMATION,JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.6";
+    const LAUNCHER_VERSION:&str="1.0.7";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct State { active:Slot, previous:Option<Slot> }
-    struct Staged { version:String, path:PathBuf }
+    struct Staged { version:String, path:PathBuf, core_hash:[u8;32] }
     struct Job(HANDLE);
     impl Job {
         fn new()->Result<Self,String>{
@@ -220,6 +220,20 @@ mod windows {
         if fs::remove_file(path).is_err(){return false}
         matches!(raw.trim(),"settings"|"settings-bundle"|"admin")
     }
+    // Call only for the exact EXE extracted from a digest-verified official ZIP.
+    // Removing this file's Zone.Identifier does not change Windows policy.
+    fn unblock_verified(path:&Path,expected:&[u8;32])->Result<(),String>{
+        let meta=fs::symlink_metadata(path).map_err(err)?;
+        if !meta.is_file()||meta.file_attributes()&0x400!=0{return Err("Unsafe executable path".into())}
+        let actual:[u8;32]=Sha256::digest(fs::read(path).map_err(err)?).into();
+        if &actual!=expected{return Err("Core executable SHA256 mismatch; Internet mark retained".into())}
+        let mut stream=path.as_os_str().to_os_string();stream.push(":Zone.Identifier");
+        match fs::remove_file(PathBuf::from(stream)){
+            Ok(())=>Ok(()),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),
+            Err(e)=>Err(format!("Cannot remove verified Core Internet mark: {e}")),
+        }
+    }
     fn download(root:&Path,installed:&str,repair:bool)->Result<Option<Staged>,String>{
         let agent=ureq::AgentBuilder::new().timeout(Duration::from_secs(180)).build();
         let r:Value=agent.get("https://api.github.com/repos/maedandori/mics-only/releases/latest").set("User-Agent","mics-only-launcher").call().map_err(err)?.into_json().map_err(err)?;
@@ -251,9 +265,12 @@ mod windows {
         let start=Instant::now();
         loop{if let Some(status)=unzip.try_wait().map_err(err)?{if !status.success(){return Err("Core extraction failed".into())}break}
             if start.elapsed()>Duration::from_secs(90){let _=unzip.kill();let _=unzip.wait();return Err("Core extraction timed out".into())}thread::sleep(Duration::from_millis(200));}
-        if binary_version(&output.join("mics-core.exe"))?!=tag{return Err("Core binary version mismatch".into())}
+        let core=output.join("mics-core.exe");
+        let core_hash:[u8;32]=Sha256::digest(fs::read(&core).map_err(err)?).into();
+        unblock_verified(&core,&core_hash)?;
+        if binary_version(&core)?!=tag{return Err("Core binary version mismatch".into())}
         if !output.join(format!("www/vue-v{tag}/index.html")).is_file(){return Err("Core web template missing".into())}
-        Ok(Some(Staged{version:tag.to_owned(),path:output}))
+        Ok(Some(Staged{version:tag.to_owned(),path:output,core_hash}))
     }
     fn copy_dir(from:&Path,to:&Path)->Result<(),String>{
         fs::create_dir_all(to).map_err(err)?;
@@ -267,7 +284,9 @@ mod windows {
         let dest=slot_path(root,&candidate.name)?;
         let temp=dest.with_extension("new");
         fs::copy(staged.path.join("mics-core.exe"),&temp).map_err(err)?;
+        if let Err(e)=unblock_verified(&temp,&staged.core_hash){let _=fs::remove_file(&temp);return Err(e)}
         fs::rename(&temp,&dest).map_err(err)?;
+        unblock_verified(&dest,&staged.core_hash)?;
         let web=format!("vue-v{}",candidate.version);
         let web_dest=root.join("www").join(&web);
         let web_temp=root.join("www").join(format!(".{web}-staged"));
@@ -556,6 +575,22 @@ mod windows {
             assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":false,"sync_status":"SYNCED","last_sync_at":chrono::Utc::now().to_rfc3339()}),true));
             assert!(mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true,"sync_status":"SYNCED","last_sync_at":chrono::Utc::now().to_rfc3339()}),true));
             assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true,"sync_status":"SYNCED","last_sync_at":"2000-01-01T00:00:00Z"}),true));
+        }
+        #[test]fn unblock_requires_matching_executable_hash(){
+            let dir=std::env::temp_dir().join(format!("mics-zone-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+            fs::create_dir(&dir).unwrap();
+            let file=dir.join("candidate.exe");
+            let zone=dir.join("candidate.exe:Zone.Identifier");
+            fs::write(&file,b"verified candidate").unwrap();
+            fs::write(&zone,b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+            assert!(unblock_verified(&file,&[0u8;32]).is_err());
+            assert!(fs::read(&zone).is_ok());
+            let digest:[u8;32]=Sha256::digest(b"verified candidate").into();
+            unblock_verified(&file,&digest).unwrap();
+            assert!(fs::read(&zone).is_err());
+            assert_eq!(fs::read(&file).unwrap(),b"verified candidate");
+            unblock_verified(&file,&digest).unwrap();
+            fs::remove_dir_all(&dir).unwrap();
         }
         #[test]fn explicit_update_request_only(){
             let path=std::env::temp_dir().join(format!("mics-update-policy-{}-{}.request",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
