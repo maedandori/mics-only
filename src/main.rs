@@ -926,6 +926,7 @@ fn run(c: Config) -> Result<(), String> {
                             let started=std::time::Instant::now();
                             let result=schedule::collect(&c,&db_password);
                             traffic::firebird("schedule",started.elapsed(),result.is_ok());
+                             observe_health(grant.epoch,HealthChannel::ScheduleRead,result.is_ok());
                             // Slow schedule reads do not represent the fast production query.
                             match result{
                                 Ok(cache) if grant.valid(&c.agent_id)=>{
@@ -949,6 +950,7 @@ fn run(c: Config) -> Result<(), String> {
                     clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                     drop(firebird_conn.take());return Ok(())
                 }
+                if health(|h|h.reason(std::time::Instant::now())).is_some(){continue}
                 if material_due && matches!(acquire(&c,&coordinator_token),Ok(Some(ref grant)) if grant.epoch==lease.epoch){
                     materials_polled_at=Some(std::time::Instant::now());
                     let started=std::time::Instant::now();
