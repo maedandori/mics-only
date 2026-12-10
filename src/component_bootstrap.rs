@@ -14,7 +14,7 @@ fn version(v:&str)->Option<(u32,u32,u32)>{
 fn supported(v:&str)->bool{version(v).is_some_and(|v|v>=(1,0,2))}
 fn legacy()->bool{std::env::var("MICS_LAUNCHER_VERSION").ok().as_deref()==Some("1.0.2")&&std::env::var_os("MICS_SUPERVISED").is_some()}
 fn needs_components(launcher:&str,settings:Option<&str>,core:&str)->bool{
- version(launcher).is_some_and(|v|v<(1,0,4))||settings.and_then(version).zip(version(core)).map_or(true,|(installed,target)|installed<target)
+ version(launcher).is_some_and(|v|v<(1,0,5))||settings.and_then(version).zip(version(core)).map_or(true,|(installed,target)|installed<target)
 }
 fn ready(s:&Value,ack:&Value,pid:u32,version:&str,now:i64)->bool{
  s["launcher_version"].as_str().is_some_and(supported)&&s["phase"]=="RUNNING"&&s["both_cores_synced"]==true
@@ -77,8 +77,9 @@ mod tests{
   assert!(needs_components("1.0.3",Some("0.2.87"),"0.2.88"));
   assert!(needs_components("1.0.4",Some("0.2.87"),"0.2.88"));
   assert!(needs_components("1.0.2",Some("0.2.88"),"0.2.88"));
-  assert!(!needs_components("1.0.4",Some("0.2.88"),"0.2.88"));
-  assert!(!needs_components("1.0.4",Some("0.2.89"),"0.2.88"));
+  assert!(needs_components("1.0.4",Some("0.2.88"),"0.2.88"));
+   assert!(!needs_components("1.0.5",Some("0.2.88"),"0.2.88"));
+  assert!(!needs_components("1.0.5",Some("0.2.89"),"0.2.88"));
  }
  #[test]fn waits_for_convergence_and_fresh_own_ack(){
   let mut s=serde_json::json!({"launcher_version":"1.0.2","phase":"RUNNING","both_cores_synced":true,"core_a_version":"0.2.86","core_b_version":"0.2.86"});
