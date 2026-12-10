@@ -253,6 +253,8 @@ try{
  # The containing ZIP has already passed the official release size/SHA256 check.
  foreach($name in @('mics-only.exe','mics-only-settings.exe')){
   $file=Join-Path $stage $name
+  $sig=Get-AuthenticodeSignature -LiteralPath $file
+  if($sig.Status -ne 'Valid' -or !$sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3'){throw 'MAEDANDORI signature invalid or certificate not trusted'}
   $null=Unblock-VerifiedExe $file (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
  }
  if($updateLauncher){Probe-Version (Join-Path $stage 'mics-only.exe') '--launcher-version' $manifest.launcher_version}
