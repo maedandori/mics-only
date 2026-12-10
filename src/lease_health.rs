@@ -3,7 +3,7 @@
 use std::time::{Duration,Instant};
 
 #[derive(Clone,Copy)]
-pub enum Channel { Production, Live, Persist, Schedule }
+pub enum Channel { Production, Live, Persist, Schedule, ScheduleRead }
 
 #[derive(Clone,Copy,Default)]
 struct Streak { first:Option<Instant>, count:u32 }
@@ -20,14 +20,14 @@ impl Streak {
 }
 #[derive(Default)]
 pub struct LeaseHealth {
- epoch:u64, streaks:[Streak;4], cooldown_until:Option<Instant>,
+ epoch:u64, streaks:[Streak;5], cooldown_until:Option<Instant>,
  yields:u32, healthy_since:Option<Instant>,
 }
 impl LeaseHealth {
  pub fn set_epoch(&mut self,epoch:u64,now:Instant){
   if self.epoch!=epoch{
    self.epoch=epoch;
-   self.streaks=[Streak::default();4];
+   self.streaks=[Streak::default();5];
    self.healthy_since=None;
    if epoch!=0{self.cooldown_until=None;self.healthy_since=Some(now)}
   }
@@ -43,7 +43,7 @@ impl LeaseHealth {
  }
  pub fn reason(&self,now:Instant)->Option<&'static str>{
   if self.epoch==0{return None}
-  for (i,(seconds,reason)) in [(15,"FIREBIRD_FAILED"),(60,"LIVE_SYNC_FAILED"),(60,"PERSIST_SYNC_FAILED"),(90,"SCHEDULE_SYNC_FAILED")].into_iter().enumerate(){
+  for (i,(seconds,reason)) in [(15,"FIREBIRD_FAILED"),(60,"LIVE_SYNC_FAILED"),(60,"PERSIST_SYNC_FAILED"),(90,"SCHEDULE_SYNC_FAILED"),(90,"SCHEDULE_READ_FAILED")].into_iter().enumerate(){
    if self.streaks[i].unhealthy(now,seconds){return Some(reason)}
   }
   None
