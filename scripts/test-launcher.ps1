@@ -36,6 +36,15 @@ interval_seconds=30
   if(!$core -or !$core.ok -or $core.mode -ne 'MIRROR_ONLY' -or $core.version -ne $state.active.version){throw 'Core failed to recover without launcher restart'}
   if(!$core.drain_supported){throw 'Cooperative drain capability not advertised'}
   $oldCoreId=[int]$core.pid
+  # Regression: old periodic/repair markers cannot initiate a GitHub download.
+  $request=Join-Path $root 'data/core-update.request'
+  Set-Content -LiteralPath $request -Value 'auto' -Encoding ascii
+  for($i=0;$i -lt 20 -and (Test-Path -LiteralPath $request);$i++){Start-Sleep -Milliseconds 250}
+  if(Test-Path -LiteralPath $request){throw 'Invalid update marker was not consumed'}
+  $h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2
+  if($h.pid -ne $oldCoreId){throw 'Invalid update request interrupted live Core'}
+  if((Get-Content (Join-Path $root 'data/launcher.log') -Raw) -match 'CORE_STAGED|CORE_DOWNLOAD_FAILED|CORE_NO_UPDATE'){throw 'Invalid marker initiated download'}
+
   # Real candidate EXE starts under the same non-shell Windows token.
   # It must acknowledge its exact PID before it can obtain the core lock.
   $token="$PID-123456789"
