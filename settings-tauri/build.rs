@@ -19,5 +19,7 @@ fn main(){
   icon.add_entry(ico::IconDirEntry::encode(&ico::IconImage::from_rgba_data(side,side,px)).unwrap());
  }
  icon.write(&mut fs::File::create(icons.join("icon.ico")).unwrap()).unwrap();
- tauri_build::build();
+ // Preserve Tauri's Common Controls v6 dependency while declaring normal-user execution.
+ let windows=tauri_build::WindowsAttributes::new().app_manifest(include_str!("app.manifest"));
+ tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)).expect("Tauri build failed");
 }
