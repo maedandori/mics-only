@@ -17,7 +17,7 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.5";
+    const LAUNCHER_VERSION:&str="1.0.6";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
@@ -213,6 +213,13 @@ mod windows {
         }
         false
     }
+    // Download only on explicit Settings / bundle / authenticated Admin command.
+    // Local crash recovery and the already authorized A/B promotion stay automatic.
+    fn take_update_request(path:&Path)->bool{
+        let Ok(raw)=fs::read_to_string(path) else{return false};
+        if fs::remove_file(path).is_err(){return false}
+        matches!(raw.trim(),"settings"|"settings-bundle"|"admin")
+    }
     fn download(root:&Path,installed:&str,repair:bool)->Result<Option<Staged>,String>{
         let agent=ureq::AgentBuilder::new().timeout(Duration::from_secs(180)).build();
         let r:Value=agent.get("https://api.github.com/repos/maedandori/mics-only/releases/latest").set("User-Agent","mics-only-launcher").call().map_err(err)?.into_json().map_err(err)?;
@@ -339,7 +346,6 @@ mod windows {
         let mut start_at=Instant::now();
         let mut next_restart=Instant::now();
         let mut next_presence=Instant::now();
-        let mut next_check=if validate_slot(&root,&state.active){Instant::now()+Duration::from_secs(300)}else{Instant::now()};
         let request=root.join("data/core-update.request");
         let blocked=root.join("data/update-blocked-version.txt");
         let mut downloading:Option<mpsc::Receiver<Result<Option<Staged>,String>>>=None;
@@ -451,9 +457,7 @@ mod windows {
             // Download is independent of lease; never discard a rollback slot
             // while the last promotion is still in probation.
             let can_switch=!probation&&Instant::now()>=drain_retry&&child.as_ref().map_or(true,|c|switch_mode(c,&state.active).is_some());
-            if downloading.is_none()&&staged.is_none()&&(request.is_file()||Instant::now()>=next_check)&&!probation{
-                let _=fs::remove_file(&request);
-                next_check=Instant::now()+Duration::from_secs(21600);
+            if downloading.is_none()&&staged.is_none()&&!probation&&take_update_request(&request){
                 let dir=root.clone();let installed=state.active.version.clone();let repair=child.is_none();let (tx,rx)=mpsc::channel();
                 thread::spawn(move||{let _=tx.send(download(&dir,&installed,repair));});
                 downloading=Some(rx);
@@ -552,6 +556,20 @@ mod windows {
             assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":false,"sync_status":"SYNCED","last_sync_at":chrono::Utc::now().to_rfc3339()}),true));
             assert!(mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true,"sync_status":"SYNCED","last_sync_at":chrono::Utc::now().to_rfc3339()}),true));
             assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true,"sync_status":"SYNCED","last_sync_at":"2000-01-01T00:00:00Z"}),true));
+        }
+        #[test]fn explicit_update_request_only(){
+            let path=std::env::temp_dir().join(format!("mics-update-policy-{}-{}.request",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+            assert!(!take_update_request(&path));
+            for invalid in ["","auto","periodic","repair","unknown"]{
+                fs::write(&path,invalid).unwrap();
+                assert!(!take_update_request(&path));
+                assert!(!path.exists());
+            }
+            for allowed in ["settings","settings-bundle","admin"]{
+                fs::write(&path,allowed).unwrap();
+                assert!(take_update_request(&path));
+                assert!(!take_update_request(&path));
+            }
         }
         #[test]fn version_and_slots(){assert!(version("0.2.66")>version("0.2.65"));assert_eq!(version("0.2.66.exe"),None);assert_eq!(alternate("a"),"b");assert!(slot_path(Path::new("."),"../other").is_err());}
     }
