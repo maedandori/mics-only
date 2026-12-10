@@ -59,7 +59,7 @@ jobs:
           if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
 
   build:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Windows, X64, mics-signing]
     environment: signed-release
     permissions:
@@ -99,6 +99,7 @@ jobs:
       - name: Generate signed package SHA256 checksums
         shell: pwsh
         run: |
+          Copy-Item C:/CodeSigning/MAEDANDORI-Runner.cer dist/
           Get-ChildItem dist/*.zip | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
       - name: Check if release tag already exists
         id: check_tag
@@ -126,3 +127,4 @@ jobs:
             dist/MICS-Only-Launcher-Windows.zip
             dist/MICS-Core-Windows.zip
             dist/SHA256SUMS.txt
+            dist/MAEDANDORI-Runner.cer

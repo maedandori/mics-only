@@ -105,6 +105,9 @@ runs:
     - name: Verify Windows launcher recovery and child lifetime
       shell: pwsh
       run: ./scripts/test-launcher.ps1
+    - name: Verify offline signature release contract
+      shell: pwsh
+      run: node scripts/test-release-signature-contract.mjs
     - name: Verify bottom update menu and explicit unblock control
       shell: pwsh
       run: node scripts/test-settings-update-menu.mjs
