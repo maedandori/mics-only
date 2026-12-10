@@ -17,7 +17,7 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.4";
+    const LAUNCHER_VERSION:&str="1.0.5";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
@@ -117,8 +117,8 @@ mod windows {
     }
     fn launch(root:&Path,job:&Job,slot:&Slot,trial:Option<(&str,&str)>)->Result<Child,String>{
         let mut cmd=Command::new(slot_path(root,&slot.name)?);
-        cmd.current_dir(root).env("MICS_SUPERVISED","1").env("MICS_LAUNCHER_VERSION",LAUNCHER_VERSION).env_remove("MICS_TRIAL_OLD_VERSION").env_remove("MICS_TRIAL_TOKEN").creation_flags(NO_WINDOW);
-        if let Some((old,token))=trial{cmd.env("MICS_TRIAL_OLD_VERSION",old).env("MICS_TRIAL_TOKEN",token);}
+        cmd.current_dir(root).env("MICS_SUPERVISED","1").env("MICS_LAUNCHER_VERSION",LAUNCHER_VERSION).env_remove("MICS_TRIAL_OLD_VERSION").env_remove("MICS_TRIAL_TOKEN").env_remove("MICS_CORE_START_GATE").creation_flags(NO_WINDOW);
+        if let Some((old,token))=trial{cmd.env("MICS_TRIAL_OLD_VERSION",old).env("MICS_TRIAL_TOKEN",token).env("MICS_CORE_START_GATE",token);}
         let mut child=cmd.spawn().map_err(err)?;
         if let Err(e)=job.attach(&child){let _=child.kill();let _=child.wait();return Err(e)}
         Ok(child)
@@ -181,6 +181,25 @@ mod windows {
         fs::read(root.join("data/migration-presence.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())
             .is_some_and(|v|v["ack"]==true&&v["pid"].as_u64()==Some(child.id() as u64)&&v["version"].as_str()==Some(slot.version.as_str())
                 &&v["ack_at_ms"].as_i64().is_some_and(|at|(0..=150_000).contains(&chrono::Utc::now().timestamp_millis().saturating_sub(at))))
+    }
+    fn gate_path(root:&Path,token:&str,ext:&str)->PathBuf{
+        root.join(format!("data/core-gate-{token}.{ext}"))
+    }
+    fn clear_gate(root:&Path,token:&str){
+        for ext in ["ready","go"]{let _=fs::remove_file(gate_path(root,token,ext));}
+    }
+    fn gate_matches(root:&Path,child:&mut Child,slot:&Slot,token:&str)->bool{
+        matches!(child.try_wait(),Ok(None))&&fs::read_to_string(gate_path(root,token,"ready")).ok().as_deref()
+            ==Some(format!("{}:{}",child.id(),slot.version).as_str())
+    }
+    fn wait_gate(root:&Path,child:&mut Child,slot:&Slot,token:&str)->bool{
+        let start=Instant::now();
+        while start.elapsed()<Duration::from_secs(20){
+            if !matches!(child.try_wait(),Ok(None)){return false}
+            if gate_matches(root,child,slot,token){return true}
+            thread::sleep(Duration::from_millis(100));
+        }
+        false
     }
     fn wait_trial(root:&Path,child:&mut Child,slot:&Slot,token:&str,require_active:bool)->bool{
         let started=Instant::now();
@@ -446,17 +465,40 @@ mod windows {
                 if state.previous.is_some(){let next=State{active:state.active.clone(),previous:None};persist(&root,&next)?;state=next;}
                 match install(&root,&state,&update){
                     Ok(candidate)=>{
+                        // Test the exact installed executable, under the actual
+                        // Launcher Windows identity, before touching the live Core.
+                        // A parked candidate is a real process, but cannot open
+                        // Firebird, acquire a lease, bind the web port or take the lock.
+                        let token=format!("{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+                        clear_gate(&root,&token);
+                        let mut trial=match launch(&root,&job,&candidate,Some((&state.active.version,&token))){
+                            Ok(c)=>Some(c),
+                            Err(e)=>{log(&root,&format!("CORE_CANDIDATE_START_BLOCKED_KEEP_CURRENT {e}"));None}
+                        };
+                        let gate_ready=trial.as_mut().is_some_and(|c|wait_gate(&root,c,&candidate,&token));
+                        if !gate_ready{
+                            if let Some(mut c)=trial.take(){if let Err(e)=stop(&mut c){log(&root,&format!("CORE_CANDIDATE_STOP_FAILED {e}"));}}
+                            clear_gate(&root,&token);
+                            let _=fs::write(&blocked,&candidate.version);
+                            log(&root,"CORE_PREFLIGHT_FAILED_KEEP_CURRENT");
+                        }else{
                         let require_active=child.as_ref().and_then(|c|switch_mode(c,&state.active)).as_deref()==Some("ACTIVE");
-                        let drained=match child.as_mut(){Some(c)=>drain(&root,c,&state.active)?,None=>true};
-                        if !drained{staged=Some(update);drain_retry=Instant::now()+Duration::from_secs(60);}
+                        let drained=match child.as_mut(){
+                            Some(c)=>match drain(&root,c,&state.active){Ok(ok)=>ok,Err(e)=>{log(&root,&format!("CORE_DRAIN_ERROR_KEEP_CURRENT {e}"));false}},
+                            None=>true
+                        };
+                        if !drained{
+                            if let Some(mut c)=trial.take(){if let Err(e)=stop(&mut c){log(&root,&format!("CORE_CANDIDATE_STOP_FAILED {e}"));}}
+                            clear_gate(&root,&token);
+                            staged=Some(update);drain_retry=Instant::now()+Duration::from_secs(60);
+                        }
                         else{
                             child=None;stable_since=None;
                             publish_status(&root,&state,"UPDATING");
-                            // Do not announce an offline owner during an active handoff.
-                            // The candidate renews via the normal coordinator protocol.
-                            let token=format!("{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
-                            let mut trial=launch(&root,&job,&candidate,Some((&state.active.version,&token))).ok();
-                            let healthy=trial.as_mut().is_some_and(|c|wait_trial(&root,c,&candidate,&token,require_active));
+                            // Release the SAME verified process only after old Core exits.
+                            let allowed=trial.as_mut().is_some_and(|c|gate_matches(&root,c,&candidate,&token)&&
+                                atomic(&gate_path(&root,&token,"go"),c.id().to_string().as_bytes()).is_ok());
+                            let healthy=allowed&&trial.as_mut().is_some_and(|c|wait_trial(&root,c,&candidate,&token,require_active));
                             if healthy{
                                 let promoted=State{active:candidate.clone(),previous:Some(state.active.clone())};
                                 let marker=root.join(format!("data/core-promoted-{token}"));
@@ -480,12 +522,14 @@ mod windows {
                                 }
                             }
                             if let Some(mut c)=trial{stop(&mut c)?;}
+                            clear_gate(&root,&token);
                             let _=fs::remove_file(root.join(format!("data/core-presence-{token}")));
                             if child.is_none()&&state.active.name!=candidate.name{
                                 let _=fs::write(&blocked,&candidate.version);
                                 log(&root,"CORE_UPDATE_FAILED_PREVIOUS_RETAINED");
                                 next_restart=Instant::now();
                             }
+                        }
                         }
                     }
                     Err(e)=>{let _=fs::write(&blocked,&update.version);log(&root,&format!("CORE_INSTALL_FAILED {e}"));}
