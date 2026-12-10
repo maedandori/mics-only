@@ -17,7 +17,7 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.7";
+    const LAUNCHER_VERSION:&str="1.0.8";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }

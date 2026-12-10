@@ -124,7 +124,7 @@ try{
   if(!(Test-Path -LiteralPath $f -PathType Leaf) -or (Get-Item -LiteralPath $f).Length -lt 100KB){throw "Invalid executable: $n"}
  }
  $cleanVersion=$Version -replace '^(mo|v)',''
-  foreach($name in $names){
+  foreach($name in $required){
    $sig=Get-AuthenticodeSignature -LiteralPath (Join-Path $stage $name)
    if($sig.Status -ne 'Valid' -or !$sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3'){throw 'MAEDANDORI signature invalid or certificate not trusted'}
   }
