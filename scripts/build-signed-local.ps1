@@ -1,18 +1,21 @@
 # Local signed build only: no runner, no production update, no upload.
 [CmdletBinding()]
-param()
+param([switch]$ValidateOnly)
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
 Push-Location $repo
 try {
+  if (!$ValidateOnly) {
   if ((Get-Service -Name 'actions.runner.maedandori-mics-only.HONSYA163-SIGNING' -ErrorAction SilentlyContinue).Status -eq 'Running') { throw 'Stop the GitHub signing runner before local build' }
   foreach($p in @('dist','release-package','core-package','target','settings-tauri/target','local-vue/node_modules')){
     if(Test-Path -LiteralPath $p){throw "Use a fresh checkout: $p already exists"}
   }
   if ((git status --porcelain) -or $LASTEXITCODE -ne 0){throw 'Use a clean, reviewed checkout'}
+  }
   $v='0.2.92'
   if (!(Select-String -Path Cargo.toml -Pattern '^version = "0\.2\.92"$')){throw 'Unexpected Core version'}
-  if ((Get-Content local-vue/package.json -Raw|ConvertFrom-Json).version -ne $v -or (Get-Content settings-tauri/tauri.conf.json -Raw|ConvertFrom-Json).version -ne $v){throw 'Version mismatch'}
+  if ((Get-Content local-vue/package.json -Raw -Encoding UTF8|ConvertFrom-Json).version -ne $v -or (Get-Content settings-tauri/tauri.conf.json -Raw -Encoding UTF8|ConvertFrom-Json).version -ne $v){throw 'Version mismatch'}
+  if ($ValidateOnly) { Write-Host 'LOCAL_BUILD_PREFLIGHT_OK'; return }
   node scripts/test-release-signature-contract.mjs
   if($LASTEXITCODE -ne 0){throw 'Signature contract failed'}
   node scripts/test-settings-update-menu.mjs

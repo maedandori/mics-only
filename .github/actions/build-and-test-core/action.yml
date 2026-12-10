@@ -10,6 +10,9 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
+    - name: Validate local signed build JSON in Windows PowerShell 5.1
+      shell: powershell
+      run: ./scripts/build-signed-local.ps1 -ValidateOnly
     - name: Verify Rust, frontend, and release versions match
       id: version
       shell: pwsh
