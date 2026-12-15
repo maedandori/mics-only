@@ -110,3 +110,20 @@ test('canonical Worker projection is not shifted twice; offline fallback still c
  rows[2].order_no='changed';
  assert.deepEqual(times(viewScheduleAnnotations(rows,cfg,undefined,true)),times(viewScheduleAnnotations(rows.map(({_scheduleCore,...r})=>r),cfg,undefined,true)));
 });
+
+test('offline production adjustment preserves next-week restart and resets repeat offsets',async()=>{
+ const {projectMicsSchedule}=await import(pathToFileURL(resolve(root,'mics-time-reference.js')).href);
+ const cfg=common.normalizeAliasConfig({color:[],mold:[],stamp:[],drying:[]});
+ const mk=(sequence,order_no,mold_no,product_name,start_at,end_at)=>({machine_no:15,sequence,order_no,mold_no,product_name,color:'white',start_at,end_at});
+ const raw=[mk(1,'A','M1','white','2026-12-15 11:56:00','2026-12-15 15:00:00'),
+ mk(2,'STOP','','生産調整(スタート未定)','2026-12-21 08:30:00','2026-12-21 08:30:00'),
+ mk(3,'B','M2','white','2026-12-21 08:30:00','2026-12-21 16:24:00'),
+ mk(4,'C','M3','white','2026-12-21 17:24:00','2026-12-23 23:50:00')];
+ const now=Date.parse('2026-12-15T12:00:00+09:00');
+ const live={machine_no:15,order_no:'A',mold_no:'M1',status_code:'200',qty_remaining:182,pick_qty:1,cycle_seconds:60,sampled_at:new Date(now).toISOString()};
+ const before=JSON.stringify(raw);
+ const rows=common.annotateLiveScheduleChanges(projectMicsSchedule(live,{rows:raw},now).rows,cfg).map(x=>x.r);
+ assert.deepEqual(rows.map(r=>r.start_at),['2026-12-15 11:56:00','2026-12-15 15:02:00','2026-12-21 08:30:00','2026-12-21 18:24:00']);
+ assert.equal(rows[1].end_at,'2026-12-21 08:30:00');
+ assert.equal(JSON.stringify(raw),before);
+});

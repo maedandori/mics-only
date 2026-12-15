@@ -181,11 +181,24 @@ export function activePriorSchedule(items,window,nowMs,live,date){
 // change's projected time. A combined mold/color operation counts as mold.
 // A fresh live cycle ETA replaces the estimate for the immediate next order.
 export const REPEAT_CHANGE_MINUTES=Object.freeze({mold:60,color:30});
+// MICS placeholder 000 is also used by real sample/test orders. A stop
+// boundary requires a production-adjustment/stop description and no mold;
+// a blank TOOL code or 000 alone must not interrupt a production forecast.
+export function isScheduleStop(row){
+ if(!row||String(row.mold_no??'').trim()||isSample(row))return false;
+ const name=normalizeColorText(row.product_name);
+ return name.includes('生産調整')||name.includes('スタート未定')||name==='停止'||name==='生産停止';
+}
 export function applyRepeatedChangeTimes(items){
  const runs=new Map();
  return (items||[]).map(item=>{
   const prop=item.r?'r':'row',row=item[prop];
   if(!row)return item;
+  if(isScheduleStop(row)){
+   const prefix=String(row.machine_no??'')+'|';
+   for(const key of runs.keys())if(key.startsWith(prefix))runs.delete(key);
+   return item;
+  }
   const kinds=item.types||item.kinds||[];
   const kind=kinds.includes('型替え')||kinds.includes('mold')?'mold':kinds.includes('色替え')||kinds.includes('color')?'color':null;
   if(!kind)return item;
@@ -211,17 +224,21 @@ export function applyRepeatedChangeTimes(items){
 }
 
 // Projected rows must remain in original plan order and keep planned_start_at
-// on the cycle anchor. Offsets reset after the running order changes.
+// on the cycle anchor. Offsets reset after the running order changes or an
+// explicit production stop: the restart is a new independently planned block.
 export function projectPendingChangeTimes(items){
  const pendingStart=items.findIndex(item=>(item.row||item.r)?.forecast_source==='cycle');
  if(pendingStart<0)return applyRepeatedChangeTimes(items);
  const anchor=items[pendingStart].row||items[pendingStart].r;
- const delta=scheduleEpoch(anchor.start_at)-scheduleEpoch(anchor.planned_start_at);
+ let delta=scheduleEpoch(anchor.start_at)-scheduleEpoch(anchor.planned_start_at);
  const pending=applyRepeatedChangeTimes(items.slice(pendingStart));
  return [...items.slice(0,pendingStart),...pending.map((item,i)=>{
-  if(i===0||!Number.isFinite(delta)||delta===0)return item;
   const prop=item.r?'r':'row',row=item[prop];
   if(!row)return item;
+  // Keep the projected beginning of a stop when it is the cycle anchor,
+  // but do not move the stop's planned restart or later production orders.
+  if(isScheduleStop(row)){delta=0;return item;}
+  if(i===0||!Number.isFinite(delta)||delta===0)return item;
   const at=scheduleEpoch(row.start_at),planned=row.planned_start_at||row.start_at;
   if(!Number.isFinite(at))return item;
   const date=new Date(at+delta+9*3600000);
