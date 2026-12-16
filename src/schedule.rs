@@ -208,7 +208,14 @@ pub fn collect(c:&super::Config,password:&str)->Result<Value,String>{
     let sampled_at=Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true);
     let rows=read(&c.host,c.port,&c.database,&c.user,password,&from,&local_end)?;
     if rows.is_empty(){return Err("Schedule returned no rows; keeping previous local cache".into())}
-    let cache=json!({"from":from,"to":local_end,"rows":rows});
+    Ok(json!({"from":from,"to":local_end,"rows":rows,"schedule_sampled_at":sampled_at}))
+}
+// Disk writes and local schedule projection run outside the single SQL reader.
+pub fn publish_local(collected:&Value)->Result<(),String>{
+    if collected["rows"].as_array().is_none_or(|rows|rows.is_empty()){
+        return Err("Empty schedule; preserving local cache".into())
+    }
+    let cache=json!({"from":collected["from"],"to":collected["to"],"rows":collected["rows"]});
     let path=local_path();
     if let Some(dir)=path.parent(){fs::create_dir_all(dir).map_err(|e|e.to_string())?}
     // Never replace a usable cache with an empty or invalid response.
@@ -217,9 +224,7 @@ pub fn collect(c:&super::Config,password:&str)->Result<Value,String>{
         if let Err(e)=super::change_schedule::sync_default(){
             eprintln!("LOCAL_CHANGE_SCHEDULE_FAILED {e}");
         }
-        let mut collected=cache;
-        collected["schedule_sampled_at"]=json!(sampled_at);
-        return Ok(collected)
+        return Ok(())
     }
     let tmp=path.with_extension("json.tmp");
     fs::write(&tmp,&bytes).map_err(|e|e.to_string())?;
@@ -235,9 +240,7 @@ pub fn collect(c:&super::Config,password:&str)->Result<Value,String>{
     if let Err(e)=super::change_schedule::sync_default(){
         eprintln!("LOCAL_CHANGE_SCHEDULE_FAILED {e}");
     }
-    let mut collected=cache;
-    collected["schedule_sampled_at"]=json!(sampled_at);
-    Ok(collected)
+    Ok(())
 }
 
 // Do not trust a disk acknowledgement from another lease or previous process.
