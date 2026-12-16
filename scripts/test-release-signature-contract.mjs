@@ -16,3 +16,16 @@ console.log('SIGNATURE_CONTRACT_OK');
 assert.ok(w.includes("run-runtime-tests: 'false'"));
 const ui=fs.readFileSync('settings-tauri/ui/app.js','utf8');
 assert.ok(ui.includes("invoke('certificate_open')"));
+
+const core=fs.readFileSync('.github/actions/build-and-test-core/action.yml','utf8');
+const sign=fs.readFileSync('scripts/sign-release.ps1','utf8');
+assert.ok(w.includes('runs-on: [self-hosted, Windows, X64, mics-signing]'));
+assert.ok(w.includes('environment: signed-release'));
+assert.ok(w.includes("use-installed-rust: 'true'"));
+assert.ok(w.indexOf('sign-release.ps1 -PreflightOnly')<w.indexOf("run-runtime-tests: 'false'"));
+assert.ok(core.includes("if: inputs.use-installed-rust != 'true'"));
+assert.ok(core.includes('Rust/MSVC link preflight failed'));
+assert.ok(sign.includes('GetRSAPrivateKey')&&sign.includes('SIGNING_PREFLIGHT_OK'));
+assert.ok(sign.includes('SignData')&&sign.includes('VerifyData'));
+assert.ok(sign.includes('sign /sm /s My /sha1')&&sign.includes('verify /pa'));
+assert.doesNotMatch(core,/shell: bash/);

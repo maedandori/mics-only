@@ -36,7 +36,7 @@ jobs:
       - id: core
         uses: ./.github/actions/build-and-test-core
       - name: Validate unsigned portable ZIP (local only)
-        shell: pwsh
+        shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
@@ -66,15 +66,19 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Verify signing prerequisites before compilation
+        shell: powershell
+        run: ./scripts/sign-release.ps1 -PreflightOnly
       - id: core
         uses: ./.github/actions/build-and-test-core
         with:
           run-runtime-tests: 'false'
+          use-installed-rust: 'true'
       - name: Sign and verify release binaries
-        shell: pwsh
+        shell: powershell
         run: ./scripts/sign-release.ps1
       - name: Package portable ZIP
-        shell: pwsh
+        shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
@@ -99,21 +103,22 @@ jobs:
           if ((Get-FileHash release-package/mics-core-a.exe -Algorithm SHA256).Hash -ne (Get-FileHash release-package/mics-core-b.exe -Algorithm SHA256).Hash) { throw 'Initial Core A/B differ' }
           if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
       - name: Generate signed package SHA256 checksums
-        shell: pwsh
+        shell: powershell
         run: |
           Copy-Item C:/CodeSigning/MAEDANDORI-Runner.cer dist/
           Get-ChildItem dist/*.zip | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
       - name: Check if release tag already exists
         id: check_tag
-        shell: pwsh
+        shell: powershell
         run: |
           $tag = "v${{ steps.core.outputs.version }}"
           $existing = git ls-remote origin "refs/tags/$tag"
+          if($LASTEXITCODE -ne 0){throw "Release tag check failed"}
           if ([string]::IsNullOrWhiteSpace($existing)) {
-            "exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
           } else {
             Write-Output "Tag $tag already exists; skipping release overwrite."
-            "exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
           }
       - name: Publish GitHub Release
         if: steps.check_tag.outputs.exists == 'false'

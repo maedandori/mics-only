@@ -3,10 +3,42 @@ inputs:
   run-runtime-tests:
     description: Run tests that may open local services or execute binaries
     default: 'true'
+  use-installed-rust:
+    description: Use the preinstalled Windows MSVC toolchain without Bash
+    default: 'false'
 runs:
   using: composite
   steps:
     - uses: dtolnay/rust-toolchain@stable
+      if: inputs.use-installed-rust != 'true'
+    - name: Verify provisioned Rust and MSVC toolchain without Bash
+      if: inputs.use-installed-rust == 'true'
+      shell: powershell
+      run: |
+        $ErrorActionPreference='Stop'
+        if(!(Get-Command cargo.exe -ErrorAction SilentlyContinue)){
+          $cargoBin=if($env:CARGO_HOME){Join-Path $env:CARGO_HOME 'bin'}else{Join-Path $env:USERPROFILE '.cargo\bin'}
+          if(!(Test-Path -LiteralPath (Join-Path $cargoBin 'cargo.exe') -PathType Leaf)){throw 'Cargo is unavailable to the signing runner service; provision Rust for that account and restart the runner'}
+          $env:PATH="$cargoBin;$env:PATH"
+          [IO.File]::AppendAllText($env:GITHUB_PATH,"$cargoBin`n",(New-Object System.Text.UTF8Encoding($false)))
+        }
+        rustc --version
+        if($LASTEXITCODE -ne 0){throw 'Rust unavailable to runner service'}
+        cargo --version
+        if($LASTEXITCODE -ne 0){throw 'Cargo unavailable to runner service'}
+        $rustInfo=rustc -vV
+        if($LASTEXITCODE -ne 0 -or $rustInfo -notcontains 'host: x86_64-pc-windows-msvc'){throw 'Expected installed x64 MSVC Rust toolchain'}
+        $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if(!(Test-Path -LiteralPath $vswhere)){throw 'Visual Studio Build Tools not found'}
+        $vs=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if($LASTEXITCODE -ne 0 -or !$vs){throw 'MSVC C++ build tools not found'}
+        $probe=Join-Path $env:RUNNER_TEMP ('mics-rust-probe-'+[guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $probe | Out-Null
+        try{
+          'fn main() {}' | Set-Content -LiteralPath (Join-Path $probe 'main.rs') -Encoding ascii
+          rustc --edition=2021 (Join-Path $probe 'main.rs') -o (Join-Path $probe 'probe.exe')
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $probe 'probe.exe'))){throw 'Rust/MSVC link preflight failed'}
+        }finally{Remove-Item -LiteralPath $probe -Recurse -Force}
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
@@ -15,26 +47,28 @@ runs:
       run: ./scripts/build-signed-local.ps1 -ValidateOnly
     - name: Verify Rust, frontend, and release versions match
       id: version
-      shell: pwsh
+      shell: powershell
       run: |
-        $cargo = Get-Content Cargo.toml -Raw
+        $cargo = Get-Content Cargo.toml -Raw -Encoding UTF8
         $match = [regex]::Match($cargo, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"')
         if (!$match.Success) { throw 'Cargo.toml version not found' }
         $version = $match.Groups[1].Value
-        $frontend = (Get-Content local-vue/package.json -Raw | ConvertFrom-Json).version
+        $frontend = (Get-Content local-vue/package.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
         if ($frontend -ne $version) { throw "Version mismatch: Cargo=$version, frontend=$frontend" }
-        Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
+        [IO.File]::AppendAllText($env:GITHUB_OUTPUT,"version=$version`n",(New-Object System.Text.UTF8Encoding($false)))
     - name: Preflight material calculation and data-source contract
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/material-preflight.test.mjs
     - name: Build original HTML/CSS/JavaScript template (no Vue)
       working-directory: local-vue
-      shell: pwsh
+      shell: powershell
       run: |
-        npm install --no-audit --no-fund
-        npm run build
+        npm.cmd install --no-audit --no-fund
+        if($LASTEXITCODE -ne 0){throw 'npm install failed'}
+        npm.cmd run build
+        if($LASTEXITCODE -ne 0){throw 'Web build failed'}
     - name: Verify original vanilla JS template files
-      shell: pwsh
+      shell: powershell
       run: |
         $v = '${{ steps.version.outputs.version }}'
         if (!(Test-Path "www/vue-v$v/index.html")) { throw 'Vue index missing' }
@@ -50,21 +84,21 @@ runs:
         $layoutCss = "www/vue-v$v/css/tailwind-generated.css"
         if (!(Test-Path $layoutCss) -or (Get-Item $layoutCss).Length -lt 4000) { throw 'Machine grid CSS missing from current release' }
         if (!(Test-Path "www/vue-v$v/assets/compiled-expressions.js")) { throw 'Precompiled template expressions missing' }
-        $schedule=Get-Content "www/vue-v$v/js/change-schedule-app.js" -Raw
+        $schedule=Get-Content "www/vue-v$v/js/change-schedule-app.js" -Raw -Encoding UTF8
         if ($schedule -notmatch 'if \(!item\.types\.length\) continue') { throw 'Original event-only schedule filtering is missing' }
         if ($schedule -match 'if \(!item\.types\.length && !drying\) continue') { throw 'Drying-only non-event rows were reintroduced' }
         if ($schedule -notmatch 'isDryingChange\(r,item\.types,state\.aliasCfg,prevRow\)') { throw 'Drying tag is not gated by mold/color events' }
-        $common=Get-Content "www/vue-v$v/js/common.js" -Raw
+        $common=Get-Content "www/vue-v$v/js/common.js" -Raw -Encoding UTF8
         if (!$common.Contains("types.push('刻印確認')")) { throw 'Stamp confirmation is missing' }
         if (!$common.Contains("if (nextStamp) types.push('刻印確認');")) { throw 'Wrong stamp confirmation: must check the NEXT product only' }
         if ($common.Contains("if (prevStamp || nextStamp) types.push('刻印確認');")) { throw 'Stamp inherited from previous mold again' }
         if (!$common.Contains('isDryingChange')) { throw 'Drying transition helper is missing' }
-        $aliasPage=Get-Content "www/vue-v$v/js/change-aliases-app.js" -Raw
+        $aliasPage=Get-Content "www/vue-v$v/js/change-aliases-app.js" -Raw -Encoding UTF8
         if (!$aliasPage.Contains("id: 'animation'")) { throw 'Status animation tab is absent' }
         if (!$aliasPage.Contains('const animationReadOnly = true')) { throw 'Local animation editing must stay read-only' }
-        $aliasCommon=Get-Content "www/vue-v$v/js/common.js" -Raw
+        $aliasCommon=Get-Content "www/vue-v$v/js/common.js" -Raw -Encoding UTF8
         if (!$aliasCommon.Contains('machineAnimationEffect')) { throw 'Local alias JSON animation matching absent' }
-        $dashboard=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw
+        $dashboard=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw -Encoding UTF8
         if (!$dashboard.Contains('mics-node-anim-blink')) { throw 'Full-node status animation is absent' }
         if ($dashboard.Contains('extractDryingMold(m,state.aliasCfg)')) { throw 'Drying tag still permanently shown on each mold' }
         if (!$dashboard.Contains("new EventSource('/api/live')")) { throw 'Dashboard live JSON stream missing' }
@@ -79,26 +113,26 @@ runs:
         if (!$dashboard.Contains('mics-pastel-next') -or !$dashboard.Contains('mics-pastel-progress-track') -or !$dashboard.Contains('mics-pastel-good-count')) { throw 'Machine node missing online parity layout' }
         if (!$dashboard.Contains('品番替え')) { throw 'Local product-only change detection absent' }
         if (!$dashboard.Contains('refreshLocalSchedule(true)')) { throw 'SSE schedule update still throttled' }
-        $compiled=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw
+        $compiled=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw -Encoding UTF8
         if ($compiled.Contains("from 'vue'")) { throw 'Vue runtime reference remained' }
     - name: Test local next-change detection (JSON only)
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/next-change.test.mjs
     - name: Test local JSON SSE and refresh watchdog wiring
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/json-live-watchdog.test.mjs
     - name: Test offline 7-day change schedule wiring
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/weekly-7day-offline.test.mjs
     - name: Test Japanese interface labels
-      shell: pwsh
+      shell: powershell
       run: node --test local-vue/tests/japanese-ui.test.mjs local-vue/tests/shared-schedule-core.test.mjs local-vue/tests/workflow-routing.test.mjs
     - name: Test Rust
       if: inputs.run-runtime-tests == 'true'
-      shell: pwsh
+      shell: powershell
       run: cargo test
     - name: Compile Windows EXEs
-      shell: pwsh
+      shell: powershell
       run: cargo build --release
     - name: Validate bundled update helper (Windows PowerShell 5.1)
       shell: powershell
@@ -112,20 +146,20 @@ runs:
         ./scripts/test-component-update.ps1
     - name: Verify Windows launcher recovery and child lifetime
       if: inputs.run-runtime-tests == 'true'
-      shell: pwsh
+      shell: powershell
       run: ./scripts/test-launcher.ps1
     - name: Verify offline signature release contract
-      shell: pwsh
+      shell: powershell
       run: node scripts/test-release-signature-contract.mjs
     - name: Verify bottom update menu and explicit unblock control
-      shell: pwsh
+      shell: powershell
       run: node scripts/test-settings-update-menu.mjs
     - name: Test and build Japanese Tauri Settings
-      shell: pwsh
+      shell: powershell
       run: |
         $v = '${{ steps.version.outputs.version }}'
         $settingsVersion=(Select-String -Path settings-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+        $uiVersion=(Get-Content settings-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
         if($settingsVersion -ne $v -or $uiVersion -ne $settingsVersion){throw 'Settings version mismatch'}
         node --check settings-tauri/ui/app.js
         if($LASTEXITCODE -ne 0){throw 'Tauri frontend syntax failed'}
@@ -139,20 +173,20 @@ runs:
         cargo build --release --manifest-path settings-tauri/Cargo.toml
         if($LASTEXITCODE -ne 0){throw 'Tauri build failed'}
     - name: Verify embedded asInvoker manifest on all Windows EXEs
-      shell: pwsh
+      shell: powershell
       run: ./scripts/test-exe-manifests.ps1
     - name: Validate actual Launcher and Settings EXE version probes
       if: inputs.run-runtime-tests == 'true'
       shell: powershell
       run: ./scripts/test-component-update.ps1 -VerifyBuiltExecutables -ExpectedCore '${{ steps.version.outputs.version }}'
     - name: Validate updater script syntax
-      shell: pwsh
+      shell: powershell
       run: |
         $tokens=$null
         $parseErrors=$null
         [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/apply-update.ps1),[ref]$tokens,[ref]$parseErrors) | Out-Null
         if ($parseErrors.Count -gt 0) { throw "Updater syntax errors: $($parseErrors | Out-String)" }
-        $updaterText=Get-Content scripts/apply-update.ps1 -Raw
+        $updaterText=Get-Content scripts/apply-update.ps1 -Raw -Encoding UTF8
         foreach ($required in @('UPDATE_PREFLIGHT_OK','UPDATE_RECOVERY_RESTARTED','migration-presence.json')) {
           if (!$updaterText.Contains($required)) { throw "Missing bridge safety contract: $required" }
         }
