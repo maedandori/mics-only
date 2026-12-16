@@ -35,7 +35,7 @@ interval_seconds=30
  Copy-Item (Join-Path $target 'mics-only-settings.exe') $pkg
  # Invalid archive: preflight must not stop a working agent.
  Compress-Archive -Path "$pkg/*" -DestinationPath $zip
- & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/apply-update.ps1 -Archive $zip -Target $target -ParentId 0 -Version $next
+ & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/apply-update.ps1 -Archive $zip -ExpectedSha256 (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -Target $target -ParentId 0 -Version $next
  $preflightExit=$LASTEXITCODE
  if($preflightExit -ne 1){throw "Invalid archive returned unexpected exit code: $preflightExit"}
  $global:LASTEXITCODE=0
@@ -49,7 +49,7 @@ interval_seconds=30
  $iniHash=(Get-FileHash (Join-Path $target 'mics.ini')).Hash
  $exeHash=(Get-FileHash (Join-Path $target 'mics-only.exe')).Hash
  Compress-Archive -Path "$pkg/*" -DestinationPath $zip -Force
- & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/apply-update.ps1 -Archive $zip -Target $target -ParentId 0 -Version $next
+ & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/apply-update.ps1 -Archive $zip -ExpectedSha256 (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -Target $target -ParentId 0 -Version $next
  $failedUpdateExit=$LASTEXITCODE
  if($failedUpdateExit -ne 1){throw "Wrong version returned unexpected exit code: $failedUpdateExit"}
  $global:LASTEXITCODE=0

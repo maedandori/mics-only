@@ -118,7 +118,7 @@ pub fn install_with_progress(exe:&Path,mut progress:impl FnMut(u32,&str))->Resul
  cmd.args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
   .arg(&script).arg("-Archive").arg(&zip).arg("-Target").arg(folder)
   .arg("-ParentId").arg(parent_id.to_string())
-  .arg("-Version").arg(&tag);
+  .arg("-Version").arg(&tag).arg("-ExpectedSha256").arg(&expected);
  if migration{cmd.arg("-Migration");}
  cmd.creation_flags(CREATE_NO_WINDOW).spawn()
   .map_err(|e|format!("Cannot start update helper: {e}"))?;
