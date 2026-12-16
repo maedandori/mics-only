@@ -284,6 +284,9 @@ impl UploadState{
             }
         }
         let mut delta=full.clone();
+        // Legacy Workers only recognize mics-print-schedule. A rollback
+        // must reject this packet instead of clearing omitted machines.
+        delta["source"]=json!("mics-print-schedule-delta-v1");
         delta["delta_version"]=json!(1);
         delta["changed_machines"]=json!(changed);
         delta["unchanged_machine_hashes"]=json!(hashes);
@@ -355,7 +358,7 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
         .send_json(payload));
     let response=match response{
         Ok(r)=>r,
-        Err(ureq::Error::Status(409,r)) if is_delta&&r.header("x-mics-full-required")==Some("1")=>{
+        Err(ureq::Error::Status(status,r)) if is_delta&&(status==400||(status==409&&r.header("x-mics-full-required")==Some("1")))=>{
             // The next collection has a fresh revision. Do not retry a
             // different body under the same admitted timestamp.
             state.reset();
@@ -448,6 +451,7 @@ mod delta_tests{
   state.acknowledge_snapshot(&full,rows.clone(),&json!({"schedule_machine_hashes":hashes}));
   let mut next=rows.clone();next.get_mut(&8).unwrap().clear();
   let delta=state.delta_payload(&make(&next),&next);
+  assert_eq!(delta["source"],json!("mics-print-schedule-delta-v1"));
   assert_eq!(delta["changed_machines"],json!([8]));
   assert_eq!(delta["rows"],json!([]));
   assert_eq!(delta["unchanged_machine_hashes"].as_object().unwrap().len(),13);
