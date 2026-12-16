@@ -19,7 +19,7 @@ runs:
         if($LASTEXITCODE -ne 0){throw 'Rust unavailable to runner service'}
         cargo --version
         if($LASTEXITCODE -ne 0){throw 'Cargo unavailable to runner service'}
-        rustc --print host-tuple
+        rustc -vV
         if($LASTEXITCODE -ne 0){throw 'Rust host target check failed'}
     - uses: actions/setup-node@v4
       with:
@@ -130,7 +130,7 @@ runs:
       if: inputs.run-runtime-tests == 'true'
       shell: powershell
       run: ./scripts/test-launcher.ps1
-    - name: Verify offline signature release contract
+    - name: Verify unsigned release integrity contract
       shell: powershell
       run: node scripts/test-release-signature-contract.mjs
     - name: Verify bottom update menu and explicit unblock control

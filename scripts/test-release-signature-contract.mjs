@@ -1,18 +1,24 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const thumb='75E0C9C6982A59BE9C4DABC725807A70CBF53DD3';
-const l=fs.readFileSync('src/launcher.rs','utf8');
-const s=fs.readFileSync('scripts/component-update.ps1','utf8');
-const w=fs.readFileSync('.github/workflows/build.yml','utf8');
-const a=fs.readFileSync('scripts/apply-update.ps1','utf8');
-for(const v of [l,s,a]){assert.ok(v.includes(thumb));assert.ok(v.includes('Get-AuthenticodeSignature'));assert.ok(v.includes("'Valid'"));}
-assert.ok(l.indexOf('verify_release_signature(&core)?;')<l.indexOf('binary_version(&core)?'));
-assert.ok(s.indexOf('MAEDANDORI signature invalid')<s.indexOf('if($updateLauncher){Probe-Version'));
+const read=p=>fs.readFileSync(p,'utf8');
+const l=read('src/launcher.rs'),s=read('scripts/component-update.ps1'),w=read('.github/workflows/build.yml'),a=read('scripts/apply-update.ps1'),u=read('src/updater.rs'),core=read('.github/actions/build-and-test-core/action.yml');
 assert.ok(w.includes("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"));
-assert.ok(w.indexOf('run: ./scripts/sign-release.ps1')<w.indexOf('name: Package portable ZIP'));
-assert.ok(w.includes('dist/MAEDANDORI-Runner.cer'));
-console.log('SIGNATURE_CONTRACT_OK');
-
+assert.ok(w.includes('runs-on: [self-hosted, Windows, X64, honsya163]'));
+assert.ok(w.includes("SELECTED_RUNNER")&&w.includes("use-installed-rust: 'true'"));
+assert.ok(core.includes("if: inputs.use-installed-rust != 'true'"));
+assert.ok(core.includes("cargo --version"));
 assert.ok(w.includes("run-runtime-tests: 'false'"));
-const ui=fs.readFileSync('settings-tauri/ui/app.js','utf8');
-assert.ok(ui.includes("invoke('certificate_open')"));
+assert.ok(w.includes('dist/SHA256SUMS.txt'));
+assert.doesNotMatch(w,/sign-release\.ps1|MAEDANDORI-Runner\.cer|mics-signing|Get-AuthenticodeSignature/);
+for(const source of [l,s,a])assert.doesNotMatch(source,/Get-AuthenticodeSignature|verify_release_signature/);
+assert.ok(l.includes('SHA256 release digest required')&&l.includes('Untrusted release URL'));
+assert.ok(l.indexOf('Core ZIP size/SHA256 mismatch')<l.indexOf('binary_version(&core)?'));
+assert.ok(l.includes('unblock_verified(&core,&core_hash)?'));
+assert.ok(s.includes('Untrusted release metadata')&&s.includes('Release SHA256/size mismatch'));
+assert.ok(s.indexOf('Release SHA256/size mismatch')<s.indexOf('if($updateLauncher){Probe-Version'));
+assert.ok(s.includes('Unblock-VerifiedExe'));
+assert.ok(u.includes('Release SHA256 digest required')&&u.includes('.arg("-ExpectedSha256").arg(&expected)'));
+assert.ok(a.includes('[Parameter(Mandatory=$true)][string]$ExpectedSha256'));
+assert.ok(a.indexOf('Release ZIP SHA256 mismatch')<a.indexOf('Expand-Archive -LiteralPath $Archive'));
+assert.ok(a.includes('UPDATE_RECOVERY_RESTARTED'));
+console.log('UNSIGNED_RELEASE_INTEGRITY_CONTRACT_OK');

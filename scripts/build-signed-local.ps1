@@ -16,14 +16,14 @@ try {
   if ((Get-Content local-vue/package.json -Raw -Encoding UTF8|ConvertFrom-Json).version -ne $v -or (Get-Content settings-tauri/tauri.conf.json -Raw -Encoding UTF8|ConvertFrom-Json).version -ne $v){throw 'Version mismatch'}
   if ($ValidateOnly) { Write-Host 'LOCAL_BUILD_PREFLIGHT_OK'; return }
   node scripts/test-release-signature-contract.mjs
-  if($LASTEXITCODE -ne 0){throw 'Signature contract failed'}
+  if($LASTEXITCODE -ne 0){throw 'Release integrity contract failed'}
   node scripts/test-settings-update-menu.mjs
   if($LASTEXITCODE -ne 0){throw 'Settings UI contract failed'}
   Push-Location local-vue
   try{
-    npm install --no-audit --no-fund
+    npm.cmd install --no-audit --no-fund
     if($LASTEXITCODE -ne 0){throw 'npm install failed'}
-    npm run build
+    npm.cmd run build
     if($LASTEXITCODE -ne 0){throw 'Web build failed'}
   }finally{Pop-Location}
   cargo build --release

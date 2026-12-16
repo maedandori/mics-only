@@ -8,3 +8,5 @@
 - Use literal replacement callbacks, validate edited files, retain all existing regression tests, and verify release assets before reporting success.
 
 - Windows Local Web packaging: use `local-vue/scripts/package-web-zip.ps1` for both PR and release. Explicit `/` ZIP entry paths and updater-compatible validation of the actual archive are mandatory. Windows `Compress-Archive` plus extraction alone is not a sufficient compatibility check. Never change an already published Web tag; bump the independent Web version for a correction.
+
+- Starting mo0.2.93 / ml1.0.9, internal releases are unsigned on HONSYA163, using the mandatory official GitHub asset URL/size/SHA256 contract, version checks and rollback. Do not publish a release without passing PR checks. Do not change Windows security settings. The initial signed-to-unsigned transition must be manual.
