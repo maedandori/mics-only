@@ -53,6 +53,14 @@ fn planned_quantity_expr(schedule:&BTreeSet<String>,orders:&BTreeSet<String>)->S
 fn quantity_fields(fields:&BTreeSet<String>)->String{
  fields.iter().filter(|f|f.contains("QTY")||f.contains("PLAN")||f.contains("QUANTITY")||f.contains("COUNT")).cloned().collect::<Vec<_>>().join(",")
 }
+// Older MICS schemas may lack these fields. Missing/invalid values must
+// stay unknown rather than silently becoming an unlocked schedule.
+fn confirmation_column(fields:&BTreeSet<String>,name:&str)->String{
+ if fields.contains(name){format!("COALESCE(TRIM(CAST(S.{name} AS VARCHAR(40))), '')")}else{"''".into()}
+}
+fn confirmation_integer(raw:&str)->Option<i64>{
+ parse_plan_quantity(raw).filter(|n|*n<=2_147_483_647)
+}
 fn parse_plan_quantity(raw:&str)->Option<i64>{
  let raw=raw.trim();
  // Firebird scaled NUMERIC values may be rendered as 1500.000.
@@ -101,6 +109,9 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
  };
  let color=if known.contains("COLORNAME"){"S.COLORNAME"}else if known.contains("COLOR"){"S.COLOR"}else{"NULL"};
  let plan_expr=planned_quantity_expr(&known,&morder_known);
+ let schedule_status=confirmation_column(&known,"STATUS");
+ let lock_seq=confirmation_column(&known,"LOCKSEQ");
+ let protect_flg=confirmation_column(&known,"PROTECTFLG");
  // Log schema names only, not production orders or credentials, once per process.
  static LOGGED_PLAN_SCHEMA:std::sync::OnceLock<()>=std::sync::OnceLock::new();
  LOGGED_PLAN_SCHEMA.get_or_init(||{
@@ -118,7 +129,7 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   COALESCE(TRIM(CAST({color} AS VARCHAR(100))),''), \
   COALESCE(TRIM(CAST(S.MSTART AS VARCHAR(40))),''), \
   COALESCE(TRIM(CAST(S.MEND AS VARCHAR(40))), ''), \
-  (COALESCE(TRIM(CAST(S.CALCQTYMREMAIN AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST({plan_expr} AS VARCHAR(40))), '')) \
+  (COALESCE(TRIM(CAST(S.CALCQTYMREMAIN AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST({plan_expr} AS VARCHAR(40))), '') || '|' || {schedule_status} || '|' || {lock_seq} || '|' || {protect_flg}) \
   FROM SCHEDULE S LEFT JOIN TOOL T ON T.ENTRYNO=S.TOOLENTRYNO \
   WHERE COALESCE(S.DELETEFLG,0)=0 AND S.MACHINENO IN (5,6,7,8,10,11,12,13,14,15,16,17,18,19) \
   AND S.MSTART < TIMESTAMP '{end}' AND (S.MEND >= TIMESTAMP '{first}' OR S.MSTART >= TIMESTAMP '{first}') \
@@ -129,7 +140,12 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
  let materials=super::materials::schedule_material_profiles();
  let mut mapped=0usize;
  for (machine,sequence,order,product,parts_no,entry,mold_no,mold_name,color,start,end,qty_pair) in rows{
-  let (remaining,plan_raw)=qty_pair.split_once('|').unwrap_or((&qty_pair,""));
+  let mut fields=qty_pair.split('|');
+  let remaining=fields.next().unwrap_or("");
+  let plan_raw=fields.next().unwrap_or("");
+  let schedule_status=confirmation_integer(fields.next().unwrap_or(""));
+  let lock_seq=confirmation_integer(fields.next().unwrap_or(""));
+  let protect_flg=confirmation_integer(fields.next().unwrap_or(""));
   let number=machine.parse::<i32>().map_err(|_|"Invalid machine number")?;
   if !MACHINES.contains(&number){return Err("Unexpected machine number".into())}
   let profile=materials.get(&parts_no);
@@ -139,6 +155,7 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   let main_material=profile.and_then(|p|p.main_material.as_ref());
   if !material_names.is_empty(){mapped+=1;}
   out.push(json!({"machine_no":number,"sequence":sequence,"order_no":order,
+   "schedule_status":schedule_status,"lock_seq":lock_seq,"protect_flg":protect_flg,
    "parts_no":parts_no,"qty_plan":parse_plan_quantity(plan_raw),"qty_remaining":remaining.trim().parse::<i64>().ok().filter(|n|*n>=0),"material_names":material_names,
    "material_details":material_details,"part_weight_raw":part_weight_raw,
    "main_material_code":main_material.map(|x|x.0.as_str()),"main_material_name":main_material.map(|x|x.1.as_str()),
@@ -311,5 +328,19 @@ mod revision_tests{
   state.acknowledge("A".into());
   state.reset();
   assert_eq!(state.revision(9,"A","restart").as_deref(),Some("restart"));
+ }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+ use super::*;
+ #[test]
+ fn optional_confirmation_columns_are_safe(){
+  let fields=BTreeSet::from(["LOCKSEQ".to_string(),"STATUS".to_string()]);
+  assert!(confirmation_column(&fields,"LOCKSEQ").contains("S.LOCKSEQ"));
+  assert_eq!(confirmation_column(&fields,"PROTECTFLG"),"''");
+  assert_eq!(confirmation_integer("99999"),Some(99999));
+  assert_eq!(confirmation_integer("1.000"),Some(1));
+  for raw in ["","NULL","-1","1.5","2147483648"]{assert_eq!(confirmation_integer(raw),None);}
  }
 }
