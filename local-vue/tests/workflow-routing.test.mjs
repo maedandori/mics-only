@@ -39,7 +39,8 @@ test('Windows CI skips Web-only changes but retains shared and mixed Core builds
   assert.equal(triggers(p,['local-vue/scripts/mics-pastel-nodes.css','src/main.rs']),true);
  }
  assert.equal(triggers(paths(windows,'pull_request'),['.github/workflows/build.yml']),true);
- assert.equal(triggers(paths(windows,'push'),['.github/workflows/build.yml','AGENTS.md']),false);
+ assert.equal(triggers(paths(windows,'push'),['.github/workflows/build.yml']),true);
+ assert.equal(triggers(paths(windows,'push'),['AGENTS.md']),false);
  assert.match(windows,/^  workflow_dispatch:/m);
 });
 test('Web CI validates Web and Windows-workflow PRs; only version bump publishes Web on main',()=>{
@@ -91,4 +92,19 @@ test('PR validates the local web package without write permissions or publicatio
  assert.match(packer,/WEB_ZIP_UPDATER_COMPATIBLE/);
  assert.match(packer,/Get-FileHash/);
  assert.doesNotMatch(pr,/contents: write|action-gh-release|secrets\./);
+});
+
+test('Signed release only runs on main after successful verification of an unpublished version or explicit dispatch',()=>{
+ const pr=windows.slice(windows.indexOf('  pr_verify:'),windows.indexOf('\n  build:'));
+ const build=windows.slice(windows.indexOf('\n  build:'));
+ assert.match(pr,/contents: read/);
+ assert.doesNotMatch(pr,/mics-signing|sign-release\.ps1|action-gh-release/);
+ assert.ok(pr.includes("github.event_name == 'push' && github.ref == 'refs/heads/main'"));
+ assert.ok(pr.includes('refs/tags/v$env:CORE_VERSION'));
+ assert.ok(build.includes("github.ref == 'refs/heads/main'"));
+ assert.ok(build.includes("github.event_name == 'push' && needs.pr_verify.result == 'success' && needs.pr_verify.outputs.release_needed == 'true'"));
+ assert.ok(build.includes("github.event_name == 'workflow_dispatch' && needs.pr_verify.result == 'skipped'"));
+ assert.ok(build.includes('environment: signed-release'));
+ assert.ok(build.includes('Main changed; refuse stale release'));
+ assert.ok(build.includes("steps.check_tag.outputs.exists == 'false'"));
 });
