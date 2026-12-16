@@ -666,8 +666,9 @@ fn start_cloud_upload(c:Config,token:String,local:local_web::LocalState)->CloudJ
     jobs
 }
 
-// Schedule cloud writes have their own bounded worker. Never renew the lease
-// here: the main loop remains the single lease authority and SQL reader.
+// Schedule cache publication and cloud writes have separate bounded workers.
+// Neither performs SQL or renews the lease; the main loop remains the single
+// lease authority and Firebird reader.
 struct ScheduleJob{lease:Lease,cache:Value,queued_at:std::time::Instant}
 struct ScheduleUploads{
     tx:std::sync::mpsc::SyncSender<ScheduleJob>,
@@ -688,6 +689,29 @@ fn start_schedule_upload(c:Config,token:String)->ScheduleUploads{
     let (tx,rx)=std::sync::mpsc::sync_channel::<ScheduleJob>(1);
     let active_epoch=std::sync::Arc::new(AtomicU64::new(0));
     let active=active_epoch.clone();
+    let cache_active=active_epoch.clone();
+    let cache_agent=c.agent_id.clone();
+    let (cache_tx,cache_rx)=std::sync::mpsc::sync_channel::<ScheduleJob>(1);
+    thread::spawn(move||{
+        while let Ok(job)=cache_rx.recv(){
+            if cache_active.load(Ordering::Acquire)!=job.lease.epoch||!job.lease.valid(&cache_agent){
+                eprintln!("MICS_SCHEDULE_CACHE_STALE");continue
+            }
+            let started=std::time::Instant::now();
+            match schedule::publish_local(&job.cache){
+                Ok(())=>println!("LOCAL_SCHEDULE_CACHE_OK"),
+                Err(e)=>eprintln!("LOCAL_SCHEDULE_CACHE_FAILED {e}"),
+            }
+            traffic::record("schedule","local_cache_ms",started.elapsed().as_millis().min(u64::MAX as u128) as u64);
+            if cache_active.load(Ordering::Acquire)!=job.lease.epoch||!job.lease.valid(&cache_agent){continue}
+            // Local updates are independent of a slow cloud ACK.
+            match tx.try_send(job){
+                Ok(())=>(),
+                Err(std::sync::mpsc::TrySendError::Full(_))=>eprintln!("MICS_SCHEDULE_UPLOAD_BUSY retry_next_read"),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_))=>eprintln!("MICS_SCHEDULE_UPLOAD_WORKER_STOPPED"),
+            }
+        }
+    });
     thread::spawn(move||{
         let mut state=schedule::UploadState::default();
         while let Ok(job)=rx.recv(){
@@ -705,7 +729,7 @@ fn start_schedule_upload(c:Config,token:String)->ScheduleUploads{
             }
         }
     });
-    ScheduleUploads{tx,active_epoch}
+    ScheduleUploads{tx:cache_tx,active_epoch}
 }
 
 fn run(c: Config) -> Result<(), String> {
@@ -806,6 +830,10 @@ fn run(c: Config) -> Result<(), String> {
     let mut materials_sync_failed=false;
     let presence_inbox=start_presence(&c,&coordinator_token,&local);
     let mut last_data_poll:Option<std::time::Instant>=None;
+    let mut production_ready=false;
+    let mut ready_epoch=0;
+    let mut schedule_budget=polling::BackgroundBudget::new(1500,60);
+    let mut material_budget=polling::BackgroundBudget::new(3000,300);
     loop {
         if core_drain_requested(){
             clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
@@ -830,6 +858,7 @@ fn run(c: Config) -> Result<(), String> {
         match acquire(&c, &coordinator_token) {
             Ok(Some(lease)) => {
                 set_health_epoch(lease.epoch);
+                if ready_epoch!=lease.epoch{production_ready=false;ready_epoch=lease.epoch;schedule_budget.reset();material_budget.reset();}
                 schedule_uploads.set_epoch(lease.epoch);
                 local.set_mode("ACTIVE");
                 TEL_MODE.store(1,Ordering::Relaxed);
@@ -851,6 +880,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Production is handled below before optional schedule/material reads.
                 // Start at most one Firebird task at a time; no parallel SQL.
                 if production_due {
+                production_ready=false;
                 // Refresh a near-expiry grant before opening another Firebird connection.
                 let read_grant=acquire(&c,&coordinator_token);
                 if !matches!(read_grant,Ok(Some(ref grant)) if grant.epoch==lease.epoch){
@@ -881,6 +911,7 @@ fn run(c: Config) -> Result<(), String> {
                             local.record_sync("READ_EMPTY");
                             eprintln!("MICS_READ_EMPTY: refused to overwrite current data");
                         } else {
+                            production_ready=true;
                             let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&data).unwrap_or_default()));
                             let now = Utc::now();
                             let now_rfc3339 = now.to_rfc3339();
@@ -906,20 +937,24 @@ fn run(c: Config) -> Result<(), String> {
                     clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                     drop(firebird_conn.take());return Ok(())
                 }
-                if schedule_due{
+                let mut schedule_ran=false;
+                if schedule_due&&schedule_budget.allow(std::time::Instant::now(),last_data_poll,polling.production_seconds(),production_ready){
                     // A valid coordinator lease is required before opening Firebird
                     // even for the local-only schedule cache.
                     if let Ok(Some(grant))=acquire(&c,&coordinator_token){
                         if grant.epoch==lease.epoch{
                             let started=std::time::Instant::now();
+                            schedule_ran=true;
                             let result=schedule::collect(&c,&db_password);
-                            traffic::firebird("schedule",started.elapsed(),result.is_ok());
+                            let elapsed=started.elapsed();
+                            schedule_budget.finish(elapsed);
+                            traffic::firebird("schedule",elapsed,result.is_ok());
                              observe_health(grant.epoch,HealthChannel::ScheduleRead,result.is_ok());
                             // Slow schedule reads do not represent the fast production query.
                             match result{
                                 Ok(cache) if grant.valid(&c.agent_id)=>{
                                     schedule_polled_at=Some(std::time::Instant::now());
-                                    println!("LOCAL_SCHEDULE_CACHE_OK");
+                                    println!("SCHEDULE_READ_OK");
                                     // Fenced upload; retain cache and retry on later reads.
                                     match acquire(&c,&coordinator_token) {
                                         Ok(Some(upload_lease)) if upload_lease.epoch==lease.epoch=>{
@@ -939,11 +974,15 @@ fn run(c: Config) -> Result<(), String> {
                     drop(firebird_conn.take());return Ok(())
                 }
                 if health(|h|h.reason(std::time::Instant::now())).is_some(){continue}
-                if material_due && matches!(acquire(&c,&coordinator_token),Ok(Some(ref grant)) if grant.epoch==lease.epoch){
+                if material_due && !schedule_ran
+                    && material_budget.allow(std::time::Instant::now(),last_data_poll,polling.production_seconds(),production_ready)
+                    && matches!(acquire(&c,&coordinator_token),Ok(Some(ref grant)) if grant.epoch==lease.epoch){
                     materials_polled_at=Some(std::time::Instant::now());
                     let started=std::time::Instant::now();
                     let result=materials::sync(&c,&db_password);
-                    traffic::firebird("materials",started.elapsed(),result.is_ok());
+                    let elapsed=started.elapsed();
+                    material_budget.finish(elapsed);
+                    traffic::firebird("materials",elapsed,result.is_ok());
                     // The daily full material query is not representative of fast production reads.
                     // Failures or very slow reads still trigger load protection.
                     // Material refresh has its own retry cadence; do not throttle production.
@@ -967,6 +1006,7 @@ fn run(c: Config) -> Result<(), String> {
             }
             Ok(None) => {
                 set_health_epoch(0);
+                production_ready=false;ready_epoch=0;
                 let cooling=health(|h|h.cooldown(std::time::Instant::now())).is_some();
                 local.set_mode(if cooling{"COOLDOWN"}else{"STANDBY"});
                 TEL_MODE.store(if cooling{5}else{2},Ordering::Relaxed);
@@ -989,7 +1029,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { set_health_epoch(0);local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_uploads.set_epoch(0); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { set_health_epoch(0);production_ready=false;ready_epoch=0;local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_uploads.set_epoch(0); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));

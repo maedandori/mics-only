@@ -12,8 +12,8 @@ try {
   }
   if ((git status --porcelain) -or $LASTEXITCODE -ne 0){throw 'Use a clean, reviewed checkout'}
   }
-  $v='0.2.92'
-  if (!(Select-String -Path Cargo.toml -Pattern '^version = "0\.2\.92"$')){throw 'Unexpected Core version'}
+  $v='0.2.93'
+  if (!(Select-String -Path Cargo.toml -Pattern '^version = "0\.2\.93"$')){throw 'Unexpected Core version'}
   if ((Get-Content local-vue/package.json -Raw -Encoding UTF8|ConvertFrom-Json).version -ne $v -or (Get-Content settings-tauri/tauri.conf.json -Raw -Encoding UTF8|ConvertFrom-Json).version -ne $v){throw 'Version mismatch'}
   if ($ValidateOnly) { Write-Host 'LOCAL_BUILD_PREFLIGHT_OK'; return }
   node scripts/test-release-signature-contract.mjs
@@ -44,13 +44,13 @@ try {
   Get-ChildItem release-package/*.exe | ForEach-Object { $sig = Get-AuthenticodeSignature -LiteralPath $_.FullName; if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3') { throw 'Packaged signature invalid' } }
   Copy-Item www -Destination release-package/www -Recurse
   New-Item -ItemType Directory -Force -Path dist | Out-Null
-  $v = '0.2.92'
+  $v = '0.2.93'
   @{launcher_version='1.0.8';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
   Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
   New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
   Copy-Item target/release/mics-core.exe core-package/
   Copy-Item C:/CodeSigning/MAEDANDORI-Runner.cer core-package/
-  Copy-Item "www/vue-v0.2.92" core-package/www/ -Recurse
+  Copy-Item "www/vue-v0.2.93" core-package/www/ -Recurse
   Compress-Archive -Path core-package/* -DestinationPath dist/MICS-Core-Windows.zip -Force
   if (!(Test-Path release-package/mics-core-a.exe) -or !(Test-Path release-package/mics-core-b.exe)) { throw 'Missing initial Core A/B' }
   if ((Get-FileHash release-package/mics-core-a.exe -Algorithm SHA256).Hash -ne (Get-FileHash release-package/mics-core-b.exe -Algorithm SHA256).Hash) { throw 'Initial Core A/B differ' }
