@@ -3,6 +3,7 @@ param(
  [Parameter(Mandatory=$true)][string]$Target,
  [Parameter(Mandatory=$true)][int]$ParentId,
  [Parameter(Mandatory=$true)][string]$Version,
+ [Parameter(Mandatory=$true)][string]$ExpectedSha256,
  [switch]$Migration
 )
 $ErrorActionPreference='Stop'
@@ -100,6 +101,7 @@ try{
  if($Migration -and $ParentId -le 0){throw 'Migration requires Settings'}
  if(!(Test-Path -LiteralPath $Archive)){throw 'Release ZIP missing'}
  if((Get-Item -LiteralPath $Archive).Length -gt 120MB){throw 'ZIP too large'}
+ if($ExpectedSha256 -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ine $ExpectedSha256){throw 'Release ZIP SHA256 mismatch'}
  if((Test-Path -LiteralPath (Join-Path $Target 'mics-core-a.exe')) -or (Test-Path -LiteralPath (Join-Path $Target 'mics-core-b.exe')) -or (Test-Path -LiteralPath (Join-Path $data 'core-state.json'))){throw 'Launcher already installed or migration residue; inspect before updating'}
  if(Test-Path -LiteralPath $stage){throw 'Staging directory already exists'}
  New-Item -ItemType Directory -Path $stage | Out-Null
@@ -124,10 +126,6 @@ try{
   if(!(Test-Path -LiteralPath $f -PathType Leaf) -or (Get-Item -LiteralPath $f).Length -lt 100KB){throw "Invalid executable: $n"}
  }
  $cleanVersion=$Version -replace '^(mo|v)',''
-  foreach($name in $required){
-   $sig=Get-AuthenticodeSignature -LiteralPath (Join-Path $stage $name)
-   if($sig.Status -ne 'Valid' -or !$sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3'){throw 'MAEDANDORI signature invalid or certificate not trusted'}
-  }
  $vueName='vue-v'+$cleanVersion
  $vueSrc=Join-Path (Join-Path $stage 'www') $vueName
  $vueDest=Join-Path (Join-Path $Target 'www') $vueName

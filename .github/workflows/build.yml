@@ -36,7 +36,7 @@ jobs:
       - id: core
         uses: ./.github/actions/build-and-test-core
       - name: Validate unsigned portable ZIP (local only)
-        shell: pwsh
+        shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
@@ -48,7 +48,7 @@ jobs:
           Copy-Item www -Destination release-package/www -Recurse
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $v = '${{ steps.core.outputs.version }}'
-          @{launcher_version='1.0.8';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
+          @{launcher_version='1.0.9';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
           Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
           New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
           Copy-Item target/release/mics-core.exe core-package/
@@ -60,21 +60,26 @@ jobs:
 
   build:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, Windows, X64, mics-signing]
+    runs-on: [self-hosted, Windows, X64, honsya163]
+    # Preserve existing release approval protection; no certificate is used.
     environment: signed-release
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Verify HONSYA163 runner identity
+        shell: powershell
+        env:
+          SELECTED_RUNNER: ${{ runner.name }}
+        run: |
+          if($env:SELECTED_RUNNER -ine 'HONSYA163'){throw 'Release requires HONSYA163'}
       - id: core
         uses: ./.github/actions/build-and-test-core
         with:
           run-runtime-tests: 'false'
-      - name: Sign and verify release binaries
-        shell: pwsh
-        run: ./scripts/sign-release.ps1
+          use-installed-rust: 'true'
       - name: Package portable ZIP
-        shell: pwsh
+        shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path release-package | Out-Null
           Copy-Item target/release/mics-only.exe release-package/
@@ -83,29 +88,25 @@ jobs:
           Copy-Item settings-tauri/target/release/mics-only-settings.exe release-package/
           Copy-Item mics.ini.example release-package/
           Copy-Item README.md release-package/
-          Copy-Item C:/CodeSigning/MAEDANDORI-Runner.cer release-package/
-          Get-ChildItem release-package/*.exe | ForEach-Object { $sig = Get-AuthenticodeSignature -LiteralPath $_.FullName; if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne '75E0C9C6982A59BE9C4DABC725807A70CBF53DD3') { throw 'Packaged signature invalid' } }
           Copy-Item www -Destination release-package/www -Recurse
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $v = '${{ steps.core.outputs.version }}'
-          @{launcher_version='1.0.8';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
+          @{launcher_version='1.0.9';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
           Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
           New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
           Copy-Item target/release/mics-core.exe core-package/
-          Copy-Item C:/CodeSigning/MAEDANDORI-Runner.cer core-package/
           Copy-Item "www/vue-v${{ steps.core.outputs.version }}" core-package/www/ -Recurse
           Compress-Archive -Path core-package/* -DestinationPath dist/MICS-Core-Windows.zip -Force
           if (!(Test-Path release-package/mics-core-a.exe) -or !(Test-Path release-package/mics-core-b.exe)) { throw 'Missing initial Core A/B' }
           if ((Get-FileHash release-package/mics-core-a.exe -Algorithm SHA256).Hash -ne (Get-FileHash release-package/mics-core-b.exe -Algorithm SHA256).Hash) { throw 'Initial Core A/B differ' }
           if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
-      - name: Generate signed package SHA256 checksums
-        shell: pwsh
+      - name: Generate package SHA256 checksums
+        shell: powershell
         run: |
-          Copy-Item C:/CodeSigning/MAEDANDORI-Runner.cer dist/
           Get-ChildItem dist/*.zip | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
       - name: Check if release tag already exists
         id: check_tag
-        shell: pwsh
+        shell: powershell
         run: |
           $tag = "v${{ steps.core.outputs.version }}"
           $existing = git ls-remote origin "refs/tags/$tag"
@@ -120,7 +121,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.core.outputs.version }}
-          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.8
+          name: MICS Only mo${{ steps.core.outputs.version }} / Launcher ml1.0.9
           target_commitish: ${{ github.sha }}
           draft: false
           prerelease: false
@@ -129,4 +130,3 @@ jobs:
             dist/MICS-Only-Launcher-Windows.zip
             dist/MICS-Core-Windows.zip
             dist/SHA256SUMS.txt
-            dist/MAEDANDORI-Runner.cer
