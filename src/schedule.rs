@@ -1,7 +1,8 @@
 //! Read-only Firebird schedule cache shared by local dashboard.
 use rsfbclient::prelude::*;
 use serde_json::{json,Value};
-use std::{collections::BTreeSet,fs,path::PathBuf};
+use std::{collections::{BTreeSet,BTreeMap},fs,path::PathBuf};
+use rsfbclient::Row;
 use chrono::{Datelike,FixedOffset,SecondsFormat,Utc};
 use sha2::{Digest,Sha256};
 const MACHINES:[i32;14]=[5,6,7,8,10,11,12,13,14,15,16,17,18,19];
@@ -55,6 +56,17 @@ fn quantity_fields(fields:&BTreeSet<String>)->String{
 }
 // Older MICS schemas may lack these fields. Missing/invalid values must
 // stay unknown rather than silently becoming an unlocked schedule.
+// Explicit business scalar fields. A new Firebird column is not automatically
+// safe to export; technical timestamps, free-form notes, secrets, blobs and
+// values already represented by the normalized schema stay out.
+const BUSINESS_FIELDS:&[&str]=&["REALMEND","MSTARTDATE","MTIME","LATEFLG","DUPFLG","LOTFLG","PREPARETIME","MDUEDATE","MATERIALNO","QTYPLAN","PLANQTY","MPLANQTY","QTYORDER","ORDERQTY","QTYMPLAN","QTYMORDER","CALCQTYMPLAN","CALCQTYMORDER","CYCLETIME","PICKQTY","REALPICKQTY","MENDDATE","PREPAREQTY","MOLDTIME","SETUPTIME","CAVITY","CAVITYQTY","MATERIALENTRYNO","PARTSENTRYNO","ORDERENTRYNO","MORDERENTRYNO"];
+fn export_business_column(name:&str,field_type:i64,length:i64)->bool{
+ BUSINESS_FIELDS.contains(&name)&&match field_type{
+  7|8|10|12|13|16|27|35=>true,
+  14|37=>length>0&&length<=255,
+  _=>false
+ }
+}
 fn confirmation_column(fields:&BTreeSet<String>,name:&str)->String{
  if fields.contains(name){format!("COALESCE(TRIM(CAST(S.{name} AS VARCHAR(40))), '')")}else{"''".into()}
 }
@@ -77,19 +89,20 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
  b.host(host).port(port).db_name(db_name).user(user).pass(password);
  b.with_transaction(|t|t.read_only().no_wait());
  let mut db=b.connect().map_err(|e|e.to_string())?;
- static SCHEDULE_FIELDS:std::sync::OnceLock<BTreeSet<String>>=std::sync::OnceLock::new();
- let known=match SCHEDULE_FIELDS.get(){
+ static SCHEDULE_FIELDS:std::sync::OnceLock<(BTreeSet<String>,Vec<String>)>=std::sync::OnceLock::new();
+ let (known,extra)=match SCHEDULE_FIELDS.get(){
   Some(fields)=>fields.clone(),
   None=>{
-   let fields:Vec<(String,)>=db.query(
-    "SELECT TRIM(RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='SCHEDULE'",()
+   let fields:Vec<(String,i64,i64)>=db.query(
+    "SELECT TRIM(RF.RDB$FIELD_NAME),CAST(F.RDB$FIELD_TYPE AS BIGINT),CAST(COALESCE(F.RDB$CHARACTER_LENGTH,F.RDB$FIELD_LENGTH,0) AS BIGINT) FROM RDB$RELATION_FIELDS RF JOIN RDB$FIELDS F ON F.RDB$FIELD_NAME=RF.RDB$FIELD_SOURCE WHERE RF.RDB$RELATION_NAME='SCHEDULE' AND COALESCE(F.RDB$DIMENSIONS,0)=0",()
    ).map_err(|e|e.to_string())?;
-   let known:BTreeSet<String>=fields.into_iter().map(|(f,)|f.to_ascii_uppercase()).collect();
+   let known:BTreeSet<String>=fields.iter().map(|(f,_,_)|f.to_ascii_uppercase()).collect();
+   let extra:Vec<String>=fields.into_iter().map(|(f,t,l)|(f.to_ascii_uppercase(),t,l)).filter(|(f,t,l)|export_business_column(f,*t,*l)).map(|(f,_,_)|f).collect::<BTreeSet<_>>().into_iter().collect();
    for field in ["MACHINENO","MACHINESEQ","MORDERNO","PARTSNO","PARTSNAME","TOOLENTRYNO","MSTART","MEND","DELETEFLG","CALCQTYMREMAIN"]{
     if !known.contains(field){return Err(format!("SCHEDULE missing {field}; keeping previous D1 snapshot"))}
    }
-   let _=SCHEDULE_FIELDS.set(known.clone());
-   known
+   let _=SCHEDULE_FIELDS.set((known.clone(),extra.clone()));
+   (known,extra)
   }
  };
  for field in ["MACHINENO","MACHINESEQ","MORDERNO","PARTSNO","PARTSNAME","TOOLENTRYNO","MSTART","MEND","DELETEFLG","CALCQTYMREMAIN"]{
@@ -117,6 +130,7 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
  LOGGED_PLAN_SCHEMA.get_or_init(||{
   println!("SCHEDULE_PLAN_SCHEMA SCHEDULE=[{}] MORDER=[{}]",quantity_fields(&known),quantity_fields(&morder_known));
  });
+ let extra_sql=extra.iter().map(|name|format!(", CAST(S.{name} AS VARCHAR(255))")).collect::<String>();
  let sql=format!(
   "SELECT TRIM(CAST(S.MACHINENO AS VARCHAR(24))), \
   COALESCE(TRIM(CAST(S.MACHINESEQ AS VARCHAR(30))),''), \
@@ -129,17 +143,27 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   COALESCE(TRIM(CAST({color} AS VARCHAR(100))),''), \
   COALESCE(TRIM(CAST(S.MSTART AS VARCHAR(40))),''), \
   COALESCE(TRIM(CAST(S.MEND AS VARCHAR(40))), ''), \
-  (COALESCE(TRIM(CAST(S.CALCQTYMREMAIN AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST({plan_expr} AS VARCHAR(40))), '') || '|' || {schedule_status} || '|' || {lock_seq} || '|' || {protect_flg}) \
+  (COALESCE(TRIM(CAST(S.CALCQTYMREMAIN AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST({plan_expr} AS VARCHAR(40))), '') || '|' || {schedule_status} || '|' || {lock_seq} || '|' || {protect_flg}){extra_sql} \
   FROM SCHEDULE S LEFT JOIN TOOL T ON T.ENTRYNO=S.TOOLENTRYNO \
   WHERE COALESCE(S.DELETEFLG,0)=0 AND S.MACHINENO IN (5,6,7,8,10,11,12,13,14,15,16,17,18,19) \
   AND S.MSTART < TIMESTAMP '{end}' AND (S.MEND >= TIMESTAMP '{first}' OR S.MSTART >= TIMESTAMP '{first}') \
   ORDER BY S.MACHINENO,S.MSTART,S.MACHINESEQ,S.MORDERNO");
- let rows:Vec<(String,String,String,String,String,String,String,String,String,String,String,String)>=db.query(&sql,()).map_err(|e|e.to_string())?;
+ let rows:Vec<Row>=db.query(&sql,()).map_err(|e|e.to_string())?;
  if rows.len()>20000{return Err("Schedule exceeds local cache limit".into())}
  let mut out=Vec::new();
  let materials=super::materials::schedule_material_profiles();
  let mut mapped=0usize;
- for (machine,sequence,order,product,parts_no,entry,mold_no,mold_name,color,start,end,qty_pair) in rows{
+ for row in rows{
+  let get=|i:usize|row.get::<String>(i).map_err(|e|e.to_string());
+  let (machine,sequence,order,product,parts_no,entry,mold_no,mold_name,color,start,end,qty_pair)=
+   (get(0)?,get(1)?,get(2)?,get(3)?,get(4)?,get(5)?,get(6)?,get(7)?,get(8)?,get(9)?,get(10)?,get(11)?);
+  let mut firebird_fields=BTreeMap::new();
+  for (i,name) in extra.iter().enumerate(){
+   if let Some(value)=row.get::<Option<String>>(12+i).map_err(|e|e.to_string())?{
+    let value=value.trim();
+    if !value.is_empty(){firebird_fields.insert(name.clone(),value.to_owned());}
+   }
+  }
   let mut fields=qty_pair.split('|');
   let remaining=fields.next().unwrap_or("");
   let plan_raw=fields.next().unwrap_or("");
@@ -155,7 +179,7 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   let main_material=profile.and_then(|p|p.main_material.as_ref());
   if !material_names.is_empty(){mapped+=1;}
   out.push(json!({"machine_no":number,"sequence":sequence,"order_no":order,
-   "schedule_status":schedule_status,"lock_seq":lock_seq,"protect_flg":protect_flg,
+   "schedule_status":schedule_status,"lock_seq":lock_seq,"protect_flg":protect_flg,"firebird_fields":firebird_fields,
    "parts_no":parts_no,"qty_plan":parse_plan_quantity(plan_raw),"qty_remaining":remaining.trim().parse::<i64>().ok().filter(|n|*n>=0),"material_names":material_names,
    "material_details":material_details,"part_weight_raw":part_weight_raw,
    "main_material_code":main_material.map(|x|x.0.as_str()),"main_material_name":main_material.map(|x|x.1.as_str()),
@@ -224,6 +248,9 @@ pub struct UploadState{
     epoch:Option<u64>,
     acknowledged:Option<String>,
     pending:Option<(String,String)>,
+    ack_window:Option<(String,String)>,
+    ack_rows:BTreeMap<i32,Vec<Value>>,
+    ack_hashes:BTreeMap<i32,String>,
 }
 impl UploadState{
     pub fn reset(&mut self){*self=Self::default();}
@@ -238,6 +265,40 @@ impl UploadState{
         }
         self.pending=Some((digest.to_owned(),sampled_at.to_owned()));
         Some(sampled_at.to_owned())
+    }
+    // Delta capability is advertised by a complete server hash set in the
+    // ACK. Legacy servers never receive deltas. Always send full after reset.
+    fn delta_payload(&self,full:&Value,current:&BTreeMap<i32,Vec<Value>>)->Value{
+        let window=(full["window_start"].as_str().unwrap_or("").to_owned(),full["window_end"].as_str().unwrap_or("").to_owned());
+        if self.ack_window.as_ref()!=Some(&window)||self.ack_hashes.len()!=MACHINES.len(){return full.clone()}
+        let changed:Vec<i32>=MACHINES.iter().copied().filter(|n|self.ack_rows.get(n)!=current.get(n)).collect();
+        if changed.is_empty()||changed.len()==MACHINES.len(){return full.clone()}
+        let mut hashes=BTreeMap::new();
+        for n in MACHINES{
+            if !changed.contains(&n){
+                let Some(hash)=self.ack_hashes.get(&n) else{return full.clone()};
+                hashes.insert(n.to_string(),hash.clone());
+            }
+        }
+        let mut delta=full.clone();
+        delta["delta_version"]=json!(1);
+        delta["changed_machines"]=json!(changed);
+        delta["unchanged_machine_hashes"]=json!(hashes);
+        delta["rows"]=json!(changed.iter().flat_map(|n|current.get(n).into_iter().flatten().cloned()).collect::<Vec<Value>>());
+        // Small schedules can cost less as a full payload than 13 hashes.
+        if serde_json::to_vec(&delta).map(|v|v.len()).unwrap_or(usize::MAX)<serde_json::to_vec(full).map(|v|v.len()).unwrap_or(0){delta}else{full.clone()}
+    }
+    fn acknowledge_snapshot(&mut self,full:&Value,rows:BTreeMap<i32,Vec<Value>>,result:&Value){
+        self.ack_window=Some((full["window_start"].as_str().unwrap_or("").to_owned(),full["window_end"].as_str().unwrap_or("").to_owned()));
+        self.ack_rows=rows;
+        self.ack_hashes.clear();
+        if let Some(hashes)=result["schedule_machine_hashes"].as_object(){
+            for n in MACHINES{
+                if let Some(h)=hashes.get(&n.to_string()).and_then(Value::as_str).filter(|h|h.len()==64&&h.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))){
+                    self.ack_hashes.insert(n,h.to_owned());
+                }
+            }
+        }
     }
     fn acknowledge(&mut self,digest:String){
         self.acknowledged=Some(digest);
@@ -262,13 +323,21 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
             start<to.as_str()&&end>=from
         }).cloned().collect::<Vec<Value>>();
     if rows.is_empty()||rows.len()>3000{return Err("Invalid 14-day backup schedule snapshot".into())}
-    let mut payload=json!({"source":"mics-print-schedule","window_start":from,"window_end":to,
+    let mut grouped:BTreeMap<i32,Vec<Value>>=MACHINES.iter().map(|n|(*n,Vec::new())).collect();
+    for r in &rows{
+        let n=r["machine_no"].as_i64().and_then(|n|i32::try_from(n).ok()).ok_or("Invalid machine number")?;
+        grouped.get_mut(&n).ok_or("Unexpected machine number")?.push(r.clone());
+    }
+    let full=json!({"source":"mics-print-schedule","window_start":from,"window_end":to,
         "machines":MACHINES,"rows":rows});
-    let bytes=serde_json::to_vec(&payload).map_err(|e|e.to_string())?;
+    let bytes=serde_json::to_vec(&full).map_err(|e|e.to_string())?;
+    if bytes.len()>2*1024*1024-1024{return Err("Schedule payload exceeds 2 MiB limit".into())}
     let digest=format!("{:x}",Sha256::digest(&bytes));
     let ack=local_path().with_file_name("schedule-last-ack.sha256");
     if !grant.valid(&c.agent_id){return Err("Lease expired before schedule upload".into())}
     let Some(revision)=state.revision(grant.epoch,&digest,sampled_at) else{return Ok(false)};
+    let mut payload=state.delta_payload(&full,&grouped);
+    let is_delta=payload["delta_version"]==1;
     payload["schedule_sampled_at"]=json!(revision);
     // A changed schedule uses its own HTTPS request so a slow database ACK
     // cannot block lease renewal and live machine frames on the single socket.
@@ -280,9 +349,20 @@ pub fn upload_if_changed(c:&super::Config,token:&str,grant:&super::Lease,cache:&
         .set("X-Mics-Agent-Id",&c.agent_id)
         .set("X-Mics-Lease-Token",&grant.lease_token)
         .set("X-Mics-Lease-Epoch",&grant.epoch.to_string())
-        .send_json(payload)).map_err(|e|format!("SCHEDULE_UPLOAD_FAILED {e}"))?;
+        .send_json(payload));
+    let response=match response{
+        Ok(r)=>r,
+        Err(ureq::Error::Status(409,r)) if is_delta&&r.header("x-mics-full-required")==Some("1")=>{
+            // The next collection has a fresh revision. Do not retry a
+            // different body under the same admitted timestamp.
+            state.reset();
+            return Err("Schedule base changed; full snapshot required next poll".into())
+        }
+        Err(e)=>return Err(format!("SCHEDULE_UPLOAD_FAILED {e}")),
+    };
     let result:Value=response.into_json().map_err(|e|e.to_string())?;
     if result["ok"]!=true{return Err("Schedule sync not acknowledged".into())}
+    state.acknowledge_snapshot(&full,grouped,&result);
     state.acknowledge(digest.clone());
     fs::write(ack,digest).map_err(|e|e.to_string())?;
     Ok(true)
@@ -342,5 +422,33 @@ mod confirmation_tests {
   assert_eq!(confirmation_integer("99999"),Some(99999));
   assert_eq!(confirmation_integer("1.000"),Some(1));
   for raw in ["","NULL","-1","1.5","2147483648"]{assert_eq!(confirmation_integer(raw),None);}
+ }
+}
+
+#[cfg(test)]
+mod delta_tests{
+ use super::*;
+ #[test] fn safe_business_scalars_only(){
+  assert!(export_business_column("MDUEDATE",12,4));
+  assert!(export_business_column("MTIME",8,4));
+  for name in ["CALCDATETIME","TRANSMITFLG","PASSWORD","QTYOK","QTYNG","MEMO"]{assert!(!export_business_column(name,8,4));}
+  assert!(!export_business_column("MATERIALNO",261,8));
+  assert!(!export_business_column("MATERIALNO",37,999));
+ }
+ #[test] fn delta_requires_ack_and_keeps_unchanged_machine_hashes(){
+  let mut state=UploadState::default();
+  let rows:BTreeMap<i32,Vec<Value>>=MACHINES.iter().map(|n|(*n,vec![json!({"machine_no":n,"product_name":"x".repeat(200)})])).collect();
+  let make=|r:&BTreeMap<i32,Vec<Value>>|json!({"window_start":"a","window_end":"b","machines":MACHINES,"rows":r.values().flatten().cloned().collect::<Vec<_>>()});
+  let full=make(&rows);
+  assert_eq!(state.delta_payload(&full,&rows),full);
+  let hashes:BTreeMap<String,String>=MACHINES.iter().map(|n|(n.to_string(),"a".repeat(64))).collect();
+  state.acknowledge_snapshot(&full,rows.clone(),&json!({"schedule_machine_hashes":hashes}));
+  let mut next=rows.clone();next.get_mut(&8).unwrap().clear();
+  let delta=state.delta_payload(&make(&next),&next);
+  assert_eq!(delta["changed_machines"],json!([8]));
+  assert_eq!(delta["rows"],json!([]));
+  assert_eq!(delta["unchanged_machine_hashes"].as_object().unwrap().len(),13);
+  state.reset();
+  assert_eq!(state.delta_payload(&make(&next),&next),make(&next));
  }
 }
