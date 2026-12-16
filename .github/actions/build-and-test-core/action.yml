@@ -88,10 +88,14 @@ runs:
         if ($schedule -notmatch 'if \(!item\.types\.length\) continue') { throw 'Original event-only schedule filtering is missing' }
         if ($schedule -match 'if \(!item\.types\.length && !drying\) continue') { throw 'Drying-only non-event rows were reintroduced' }
         if ($schedule -notmatch 'isDryingChange\(r,item\.types,state\.aliasCfg,prevRow\)') { throw 'Drying tag is not gated by mold/color events' }
+        # Windows PowerShell 5.1 can misread BOM-less generated scripts.
+        # Keep script literals ASCII and construct exact Japanese labels by code point.
+        $stampConfirmation=-join ([char[]]@(0x523B,0x5370,0x78BA,0x8A8D))
+        $productChange=-join ([char[]]@(0x54C1,0x756A,0x66FF,0x3048))
         $common=Get-Content "www/vue-v$v/js/common.js" -Raw -Encoding UTF8
-        if (!$common.Contains("types.push('刻印確認')")) { throw 'Stamp confirmation is missing' }
-        if (!$common.Contains("if (nextStamp) types.push('刻印確認');")) { throw 'Wrong stamp confirmation: must check the NEXT product only' }
-        if ($common.Contains("if (prevStamp || nextStamp) types.push('刻印確認');")) { throw 'Stamp inherited from previous mold again' }
+        if (!$common.Contains("types.push('$stampConfirmation')")) { throw 'Stamp confirmation is missing' }
+        if (!$common.Contains("if (nextStamp) types.push('$stampConfirmation');")) { throw 'Wrong stamp confirmation: must check the NEXT product only' }
+        if ($common.Contains("if (prevStamp || nextStamp) types.push('$stampConfirmation');")) { throw 'Stamp inherited from previous mold again' }
         if (!$common.Contains('isDryingChange')) { throw 'Drying transition helper is missing' }
         $aliasPage=Get-Content "www/vue-v$v/js/change-aliases-app.js" -Raw -Encoding UTF8
         if (!$aliasPage.Contains("id: 'animation'")) { throw 'Status animation tab is absent' }
@@ -106,12 +110,12 @@ runs:
         if (!$schedule.Contains("fetch('/api/json-versions'")) { throw 'Local JSON version watchdog missing from schedule' }
         if (!$dashboard.Contains('queueMicrotask(()=>void load())')) { throw 'Busy dashboard must replay missed updates' }
         if (!$schedule.Contains("new EventSource('/api/live')")) { throw 'Schedule live JSON stream missing' }
-        if (!$schedule.Contains('displayTypes: changeEventTags(r,item.types,state.aliasCfg,prevRow)')) { throw '乾燥 and 刻印 tags missing from schedule 区分' }
+        if (!$schedule.Contains('displayTypes: changeEventTags(r,item.types,state.aliasCfg,prevRow)')) { throw 'Drying and stamp tags missing from schedule category' }
         if (!$dashboard.Contains('changeEventTags(metricsByMachine[m.machine_no].change.row,metricsByMachine[m.machine_no].change.types,state.aliasCfg,metricsByMachine[m.machine_no].change.prevRow)')) { throw 'Machine node change tags missing' }
         if (!$schedule.Contains('ev.displayTypes')) { throw 'Schedule table is not using unified event tags' }
         if (!$dashboard.Contains('refreshLocalSchedule')) { throw 'Dashboard must refresh changed schedule JSON' }
         if (!$dashboard.Contains('mics-pastel-next') -or !$dashboard.Contains('mics-pastel-progress-track') -or !$dashboard.Contains('mics-pastel-good-count')) { throw 'Machine node missing online parity layout' }
-        if (!$dashboard.Contains('品番替え')) { throw 'Local product-only change detection absent' }
+        if (!$dashboard.Contains($productChange)) { throw 'Local product-only change detection absent' }
         if (!$dashboard.Contains('refreshLocalSchedule(true)')) { throw 'SSE schedule update still throttled' }
         $compiled=Get-Content "www/vue-v$v/js/dashboard-app.js" -Raw -Encoding UTF8
         if ($compiled.Contains("from 'vue'")) { throw 'Vue runtime reference remained' }

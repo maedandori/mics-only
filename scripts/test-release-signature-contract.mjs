@@ -29,3 +29,10 @@ assert.ok(sign.includes('GetRSAPrivateKey')&&sign.includes('SIGNING_PREFLIGHT_OK
 assert.ok(sign.includes('SignData')&&sign.includes('VerifyData'));
 assert.ok(sign.includes('sign /sm /s My /sha1')&&sign.includes('verify /pa'));
 assert.doesNotMatch(core,/shell: bash/);
+
+// Windows PowerShell 5.1 may decode generated BOM-less scripts using ANSI.
+assert.doesNotMatch(core,/[^\x00-\x7f]/);
+assert.ok(core.includes('$stampConfirmation=-join ([char[]]@(0x523B,0x5370,0x78BA,0x8A8D))'));
+assert.ok(core.includes('$productChange=-join ([char[]]@(0x54C1,0x756A,0x66FF,0x3048))'));
+assert.ok(core.includes("types.push('$stampConfirmation')"));
+assert.ok(core.includes('Contains($productChange)'));
