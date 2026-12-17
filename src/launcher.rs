@@ -17,7 +17,7 @@ mod windows {
     const NO_WINDOW:u32=0x08000000;
     const LIMIT:u64=120_000_000;
     const ASSET:&str="MICS-Core-Windows.zip";
-    const LAUNCHER_VERSION:&str="1.0.8";
+    const LAUNCHER_VERSION:&str="1.0.9";
     const STABLE_SECONDS:u64=300;
     #[derive(Clone,Debug,Serialize,Deserialize)]
     struct Slot { name:String, version:String }
@@ -90,6 +90,24 @@ mod windows {
             thread::sleep(Duration::from_millis(100));
         }
     }
+    // A stale slot version makes matching() reject the correct child every
+    // 120s. Repair only an independently verified upgrade of the same slot.
+    // A valid recorded rollback always takes precedence. No network or update.
+    fn reconcile_slot(stored:&Slot,probe:Result<String,String>)->Option<State>{
+        let actual=probe.ok()?;
+        if !matches!(stored.name.as_str(),"a"|"b")
+            || version(&actual)? <= version(&stored.version)? {return None}
+        Some(State{active:Slot{name:stored.name.clone(),version:actual},previous:None})
+    }
+    fn verified_recovery(root:&Path,stored:&Slot)->Option<State>{
+        let path=slot_path(root,&stored.name).ok()?;
+        let meta=fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.file_attributes()&0x400!=0 || meta.len()>LIMIT{return None}
+        // Deny concurrent replacement while checking Authenticode and probing.
+        let _guard=fs::OpenOptions::new().read(true).share_mode(1).open(&path).ok()?;
+        let probe=verify_release_signature(&path).and_then(|_|binary_version(&path));
+        reconcile_slot(stored,probe)
+    }
     fn load_state(root:&Path)->Result<State,String>{
         let path=root.join("data/core-state.json");
         if path.is_file(){
@@ -101,6 +119,12 @@ mod windows {
                 // Keep the supervisor reachable even when both Core files
                 // are missing. It can fetch a replacement from the release.
                 if version(&s.active.version).is_none()||slot_path(root,&s.active.name).is_err(){return Err("Invalid stored slot metadata".into())}
+                if let Some(repaired)=verified_recovery(root,&s.active){
+                    persist(root,&repaired)?;
+                    log(root,&format!("CORE_SLOT_VERSION_REPAIRED slot={} stored={} verified={}",s.active.name,s.active.version,repaired.active.version));
+                    return Ok(repaired)
+                }
+                log(root,"CORE_SLOT_VERSION_UNVERIFIED");
                 return Ok(State{active:s.active,previous:None})
             }
             if s.previous.as_ref().is_some_and(|p|!validate_slot(root,p)||p.name==s.active.name){
@@ -578,6 +602,19 @@ mod windows {
     #[cfg(test)]
     mod tests{
         use super::*;
+        #[test]fn trusted_slot_upgrade_repairs_only_recorded_version(){
+            let stored=Slot{name:"b".into(),version:"0.2.92".into()};
+            let fixed=reconcile_slot(&stored,Ok("0.2.93".into())).unwrap();
+            assert_eq!(fixed.active.name,"b");
+            assert_eq!(fixed.active.version,"0.2.93");
+            assert!(fixed.previous.is_none());
+            assert!(reconcile_slot(&stored,Err("untrusted".into())).is_none());
+            for v in ["0.2.92","0.2.91","mo0.2.93","","1.2"]{
+                assert!(reconcile_slot(&stored,Ok(v.into())).is_none());
+            }
+            let invalid=Slot{name:"../b".into(),version:"0.2.92".into()};
+            assert!(reconcile_slot(&invalid,Ok("0.2.93".into())).is_none());
+        }
         #[test]fn active_readiness_requires_new_read_and_cloud_sync(){
             assert!(!mode_ready(&json!({"mode":"ACTIVE","firebird_ok":true}),true));
             assert!(!mode_ready(&json!({"mode":"STANDBY"}),true));
