@@ -162,6 +162,7 @@ fn presence(c:&Config,coordinator_token:&str,alias_ack:Option<i64>)->Result<Valu
  let fb_ms=TEL_FB_ELAPSED_MS.load(Ordering::Relaxed);
  let cloud_ms=TEL_CLOUD_MS.load(Ordering::Relaxed);
  let mode_str=match TEL_MODE.load(Ordering::Relaxed){1=>"ACTIVE",2=>"STANDBY",3=>"MIRROR_ONLY",4=>"OFFLINE",5=>"COOLDOWN",_=>""};
+ let mode_str=health(|h|h.reported_mode(mode_str,std::time::Instant::now()));
  let last_sync=TEL_LAST_SYNC_AT.lock().ok().and_then(|g|g.clone());
  payload["telemetry"]=json!({
   "poll_interval_seconds":TEL_POLL_SECONDS.load(Ordering::Relaxed),
