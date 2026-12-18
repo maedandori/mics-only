@@ -15,6 +15,7 @@ mod polling;
 mod traffic;
 mod lease_health;
 mod firebird_link;
+mod firebird_telemetry;
 use firebird_link::{Event as FbEvent, Link as FirebirdLink, Mode as FirebirdMode, PollError as FirebirdPollError};
 use lease_health::{Channel as HealthChannel,LeaseHealth};
 use std::sync::OnceLock;
@@ -759,6 +760,7 @@ fn run(c: Config) -> Result<(), String> {
     }
     local_web::start(local.clone())?;
     #[cfg(windows)] web_update::start();
+    firebird_link::register_observer(firebird_telemetry::observe);
     let mut firebird_conn = FirebirdLink::new(c.firebird_connection_mode);
     
     // Fetch alias from D1 in the agent, not from the browser. Works in standby,
@@ -911,7 +913,7 @@ fn run(c: Config) -> Result<(), String> {
                     continue
                 }
                 if matches!(result,Err(FirebirdPollError::Backoff)) {
-                    local.record_sync("READ_RECONNECT_WAIT");
+                    local.record_sync("READ_FAILED");
                 } else {
                 let read_ok=result.as_ref().is_ok_and(|data|data["machines"].as_array().is_some_and(|a|!a.is_empty()));
                 TEL_FB_ELAPSED_MS.store(elapsed.as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);

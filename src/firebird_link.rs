@@ -4,33 +4,13 @@ use rsfbclient::{FbError,FromRow,IntoParams,Queryable,SimpleConnection,SimpleTra
 use rsfbclient::prelude::{TrDataAccessMode,TrIsolationLevel,TrLockResolution,TrRecordVersion,TransactionConfiguration};
 use std::{fmt, sync::OnceLock, time::{Duration,Instant}};
 
-#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub(crate) enum Mode {
-    #[default]
-    Fresh,
-    Persistent,
-}
+pub(crate) use crate::firebird_telemetry::{Event,Mode,Role};
 impl Mode {
     pub(crate) fn from_ini(raw: &str) -> Self {
         if raw.eq_ignore_ascii_case("persistent") { Self::Persistent } else { Self::Fresh }
     }
 }
-#[derive(Clone,Copy,Debug)]
-pub(crate) enum Role { Active, Standby }
-#[derive(Clone,Copy,Debug)]
-pub(crate) enum Event {
-    Mode(Mode),
-    Role(Role),
-    Opened { reconnect: bool },
-    OpenFailed { timeout: bool },
-    Closed,
-    Sql { elapsed: Duration, ok: bool, timeout: bool },
-    Transaction { ok: bool },
-    Realtime { elapsed: Duration, ok: bool },
-    Cache { hit: bool },
-}
 static OBSERVER: OnceLock<fn(&[Event])> = OnceLock::new();
-#[allow(dead_code)] // The companion Settings diagnostics registers the observer.
 pub(crate) fn register_observer(observer: fn(&[Event])) {
     let _ = OBSERVER.set(observer);
 }
@@ -66,11 +46,12 @@ pub(crate) struct Link<C> {
     failures: u32,
     retry_at: Option<Instant>,
     opened: bool,
+    reconnect_pending: bool,
 }
 impl<C> Link<C> {
     pub(crate) fn new(mode: Mode) -> Self {
         observe(&[Event::Mode(mode),Event::Role(Role::Standby)]);
-        Self { mode, inner: None, epoch: None, failures: 0, retry_at: None, opened: false }
+        Self { mode, inner: None, epoch: None, failures: 0, retry_at: None, opened: false, reconnect_pending: false }
     }
 
     fn close(&mut self) {
@@ -84,6 +65,8 @@ impl<C> Link<C> {
         self.close();
         self.retry_at = None;
         self.failures = 0;
+        self.opened = false;
+        self.reconnect_pending = false;
         if self.epoch.take().is_some() {
             observe(&[Event::Role(Role::Standby)]);
         }
@@ -101,7 +84,8 @@ impl<C> Link<C> {
 
     fn failed(&mut self, at: Instant, throttle: bool) {
         self.close();
-        if self.mode == Mode::Persistent && throttle {
+        if matches!(self.mode,Mode::Persistent) && self.opened { self.reconnect_pending = true; }
+        if matches!(self.mode,Mode::Persistent) && throttle {
             // No immediate redial or detached work. The main loop keeps its
             // existing poll cadence; failures bound only attachment attempts.
             self.failures = self.failures.saturating_add(1);
@@ -131,8 +115,9 @@ impl<C> Link<C> {
         if self.inner.is_none() {
             match open() {
                 Ok(conn) => {
-                    observe(&[Event::Opened { reconnect: self.mode == Mode::Persistent && self.failures > 0 && self.opened }]);
+                    observe(&[Event::Opened { reconnect: self.reconnect_pending }]);
                     self.opened = true;
+                    self.reconnect_pending = false;
                     self.inner = Some(conn);
                 }
                 Err(err) => {
@@ -164,7 +149,7 @@ impl<C> Link<C> {
             Ok(value) => {
                 self.failures = 0;
                 self.retry_at = None;
-                if self.mode == Mode::Fresh { self.close(); }
+                if matches!(self.mode,Mode::Fresh) { self.close(); }
                 Ok(value)
             }
             Err(err) => {
@@ -235,14 +220,14 @@ mod tests {
 
     #[test]
     fn ini_has_safe_fresh_default() {
-        assert_eq!(Mode::from_ini(""),Mode::Fresh);
-        assert_eq!(Mode::from_ini("fresh"),Mode::Fresh);
-        assert_eq!(Mode::from_ini("typo"),Mode::Fresh);
-        assert_eq!(Mode::from_ini("Persistent"),Mode::Persistent);
+        assert!(matches!(Mode::from_ini(""),Mode::Fresh));
+        assert!(matches!(Mode::from_ini("fresh"),Mode::Fresh));
+        assert!(matches!(Mode::from_ini("typo"),Mode::Fresh));
+        assert!(matches!(Mode::from_ini("Persistent"),Mode::Persistent));
     }
 
     #[test]
-    fn 360_healthy_poll_cycles_open_one_attachment_vs_360_and_return_current_results() {
+    fn healthy_360_poll_cycles_open_one_attachment_vs_360_and_return_current_results() {
         for (mode, expected) in [(Mode::Fresh,360),(Mode::Persistent,1)] {
             let closed=Rc::new(Cell::new(0));
             let mut link=Link::new(mode);
@@ -330,11 +315,17 @@ mod tests {
             b.connect().map(Into::into)
         }
         let mut writer=attach().expect("disposable writer attachment");
-        let mut link=Link::new(Mode::Persistent);
+        for (mode,label,expected_opens) in [(Mode::Fresh,"fresh",6),(Mode::Persistent,"persistent",1)] {
+        let mut link=Link::new(mode);
         let mut open_calls=0;
         let mut previous_transaction=None;
+        let mut previous_attachment=None;
+        let mut elapsed=Duration::ZERO;
         for value in [1i64,2,5,3,0,10] {
-            writer.execute("UPDATE OPT36_PROBE SET VALUE_N=? WHERE ID=1",(value,)).unwrap();
+            let mut writer_tx=SimpleTransaction::new(&mut writer,TransactionConfiguration::default()).unwrap();
+            writer_tx.execute("UPDATE OPT36_PROBE SET VALUE_N=? WHERE ID=1",(value,)).unwrap();
+            writer_tx.commit().unwrap();
+            let start=Instant::now();
             let (observed,tx_id,attachment)=link.run(1,true,||true,Instant::now,||{
                 open_calls+=1;attach()
             },|db|transaction(db,|tx|{
@@ -346,13 +337,21 @@ mod tests {
                 assert_eq!((readonly,lock_timeout,isolation),(1,0,3));
                 Ok((observed,tx_id,attachment))
             })).unwrap();
+            elapsed+=start.elapsed();
             assert_eq!(observed,value);
+            if let Some(old)=previous_attachment.replace(attachment) {
+                assert_eq!(old==attachment,matches!(mode,Mode::Persistent));
+            }
             assert_ne!(previous_transaction.replace(tx_id),Some(tx_id));
-            let [(active,)]=writer.query::<_,(i64,)>(
-                "SELECT COUNT(*) FROM MON$TRANSACTIONS WHERE MON$ATTACHMENT_ID=?",(attachment,)).unwrap().try_into().unwrap();
+            let [(active,)]=transaction(&mut writer,|observer|
+                query::<_,_,(i64,)>(observer,"SELECT COUNT(*) FROM MON$TRANSACTIONS WHERE MON$ATTACHMENT_ID=?",(attachment,))
+                    .map_err(|e|e.to_string())
+            ).unwrap().try_into().unwrap();
             assert_eq!(active,0,"no idle reader transaction");
         }
-        assert_eq!(open_calls,1);
+        assert_eq!(open_calls,expected_opens);
+        println!("mode={label} opens={open_calls} polls=6 mean_ms={:.3}",elapsed.as_secs_f64()*1000.0/6.0);
+        }
     }
 
     #[test]
