@@ -8,8 +8,9 @@ fn dir()->Option<PathBuf>{std::env::current_exe().ok()?.parent().map(|p|p.join("
 fn hour()->i64{Utc::now().timestamp().div_euclid(3600)}
 fn add(c:&mut Counts,key:&str,n:u64){let v=c.entry(key.to_owned()).or_default();*v=v.saturating_add(n)}
 static LOCK:OnceLock<Mutex<i64>>=OnceLock::new();
-pub(crate) fn record(op:&str,key:&str,n:u64){
- if n==0{return}
+pub(crate) fn record(op:&str,key:&str,n:u64){record_many(op,&[(key,n)])}
+pub(crate) fn record_many(op:&str,events:&[(&str,u64)]){
+ if events.iter().all(|(_,n)|*n==0){return}
  let Some(dir)=dir()else{return};
  let Ok(mut last)=LOCK.get_or_init(||Mutex::new(i64::MIN)).lock()else{return};
  let now=hour();
@@ -25,16 +26,19 @@ pub(crate) fn record(op:&str,key:&str,n:u64){
  }
  let path=dir.join(format!("{}-{}.log",now,std::process::id()));
  if let Ok(mut file)=fs::OpenOptions::new().create(true).append(true).open(path){
-  let _=file.write_all(format!("{op} {key} {n}\n").as_bytes());
+  let mut lines=String::new();
+  use std::fmt::Write as _;
+  for (key,n) in events.iter().filter(|(_,n)|*n!=0){
+   let _=writeln!(lines,"{op} {key} {n}");
+  }
+  let _=file.write_all(lines.as_bytes());
  }
 }
 pub(crate) fn receipt(op:&str,v:&Value){
  let Some(attempts)=v["attempted"].as_u64()else{record(op,"turso_receipt_missing",1);return};
- record(op,"turso_receipts",1);
- record(op,"turso_requests",attempts);
- for (field,key) in [("responded","turso_responses"),("http_ok","turso_http_ok"),("pipeline_ok","turso_pipeline_ok")]{
-  record(op,key,v[field].as_u64().unwrap_or(0).min(attempts));
- }
+ let get=|field:&str|v[field].as_u64().unwrap_or(0).min(attempts);
+ record_many(op,&[("turso_receipts",1),("turso_requests",attempts),
+  ("turso_responses",get("responded")),("turso_http_ok",get("http_ok")),("turso_pipeline_ok",get("pipeline_ok"))]);
 }
 pub(crate) fn has_turso(op:&str)->bool{matches!(op,"sync"|"schedule"|"cache")}
 fn header_receipt(op:&str,r:&ureq::Response){
@@ -50,22 +54,26 @@ fn header_receipt(op:&str,r:&ureq::Response){
 fn status_key(prefix:&str,status:u16)->Option<String>{
  (100..=599).contains(&status).then(||format!("{prefix}{status}"))
 }
-pub(crate) fn http_status(op:&str,status:u16){
- if let Some(key)=status_key("http_status_",status){record(op,&key,1)}
+// Group the old counters and new status into a single synchronous append.
+pub(crate) fn http_status(op:&str,status:u16,events:&[(&str,u64)]){
+ if let Some(key)=status_key("http_status_",status){
+  let mut batch=events.to_vec();batch.push((&key,1));record_many(op,&batch);
+ }else{record_many(op,events)}
 }
-pub(crate) fn ack_status(op:&str,status:u64){
- if let Ok(status)=u16::try_from(status){
-  if let Some(key)=status_key("ws_ack_status_",status){record(op,&key,1)}
- }
+pub(crate) fn receipt_ack(op:&str,status:Option<u64>){
+ let Some(status)=status else{record(op,"ws_received",1);return};
+ if let Some(key)=u16::try_from(status).ok().and_then(|code|status_key("ws_ack_status_",code)){
+  record_many(op,&[("ws_received",1),("ws_ack_received",1),(&key,1)]);
+ }else{record_many(op,&[("ws_received",1),("ws_ack_received",1)])}
 }
 pub(crate) fn http(op:&str,worker:bool,request:impl FnOnce()->Result<ureq::Response,ureq::Error>)->Result<ureq::Response,ureq::Error>{
  let key=if worker{"worker_http"}else{"github_http"};
  record(op,key,1);
  let result=request();
  match &result{
-  Ok(r)=>{record(op,if worker{"worker_http_response"}else{"github_http_response"},1);http_status(op,r.status());if worker{header_receipt(op,r);}},
-  Err(ureq::Error::Status(status,r))=>{record(op,if worker{"worker_http_response"}else{"github_http_response"},1);http_status(op,*status);record(op,"http_error",1);if worker{header_receipt(op,r);}},
-  Err(_)=>{record(op,"http_error",1);record(op,"http_transport_error",1);if worker&&has_turso(op){record(op,"turso_receipt_missing",1);}}
+  Ok(r)=>{http_status(op,r.status(),&[(if worker{"worker_http_response"}else{"github_http_response"},1)]);if worker{header_receipt(op,r);}},
+  Err(ureq::Error::Status(status,r))=>{http_status(op,*status,&[(if worker{"worker_http_response"}else{"github_http_response"},1),("http_error",1)]);if worker{header_receipt(op,r);}},
+  Err(_)=>{record_many(op,&[("http_error",1),("http_transport_error",1),("turso_receipt_missing",if worker&&has_turso(op){1}else{0})]);}
  }
  result
 }

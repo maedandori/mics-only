@@ -57,13 +57,12 @@ impl Channel{
   headers.insert("authorization",format!("Bearer {}",self.coordinator).parse().map_err(|_|"Invalid coordinator credential")?);
   headers.insert("x-mics-sync-token",self.sync.parse().map_err(|_|"Invalid sync credential")?);
   headers.insert("x-mics-agent-id",self.agent_id.parse().map_err(|_|"Invalid agent ID")?);
-  traffic::record("socket","worker_http",1);
-  traffic::record("socket","ws_handshake",1);
+  traffic::record_many("socket",&[("worker_http",1),("ws_handshake",1)]);
   let result=tungstenite::client_tls_with_config(request,tcp,None,None);
   match &result{
-   Ok((_,response))=>{traffic::record("socket","worker_http_response",1);traffic::http_status("socket",response.status().as_u16());traffic::record("socket","ws_connected",1);},
-   Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)))=>{traffic::record("socket","worker_http_response",1);traffic::http_status("socket",response.status().as_u16());traffic::record("socket","http_error",1);traffic::record("socket","ws_error",1);traffic::record("socket","ws_upgrade_http_error",1);},
-   Err(_)=>{traffic::record("socket","ws_error",1);traffic::record("socket","ws_upgrade_transport_error",1);}
+   Ok((_,response))=>traffic::http_status("socket",response.status().as_u16(),&[("worker_http_response",1),("ws_connected",1),(if self.ever_connected{"ws_reconnected"}else{"ws_first_connection"},1)]),
+   Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)))=>traffic::http_status("socket",response.status().as_u16(),&[("worker_http_response",1),("http_error",1),("ws_error",1),("ws_upgrade_http_error",1)]),
+   Err(_)=>traffic::record_many("socket",&[("ws_error",1),("ws_upgrade_transport_error",1)]),
   }
   result.map(|(ws,_)|ws).map_err(|_|"Socket handshake unavailable".into())
  }
@@ -75,8 +74,7 @@ impl Channel{
   self.socket=None;self.connected_since=None;
   self.next_connect=Instant::now()+Duration::from_secs(self.backoff);
   // Persist non-sensitive failure categories in hourly local traffic logs.
-  traffic::record("socket","ws_disconnect",1);
-  traffic::record("socket",reason,1);
+  traffic::record_many("socket",&[("ws_disconnect",1),(reason,1)]);
   eprintln!("MICS_SOCKET_RECONNECT reason={} retry_seconds={}",reason,self.backoff);
   self.backoff=next_backoff(self.backoff);
  }
@@ -121,7 +119,6 @@ impl Channel{
    if Instant::now()<self.next_connect{return None}
    match self.connect(){
     Ok(ws)=>{
-     traffic::record("socket",if self.ever_connected{"ws_reconnected"}else{"ws_first_connection"},1);
      self.ever_connected=true;
      self.socket=Some(ws);self.connected_since=Some(Instant::now());self.last_activity=Instant::now();
     },
@@ -144,12 +141,13 @@ impl Channel{
     match ws.read().map_err(|_|"Socket response failed")?{
      Message::Text(text) if text=="pong"=>{},
      Message::Text(text)=>{
-      traffic::record(op,"ws_received",1);
-      let response:Value=serde_json::from_str(&text).map_err(|_|"Invalid socket response")?;
-      if response["id"].as_u64()!=Some(id){return Err("Socket ACK ID mismatch".into())}
-      let status=response["status"].as_u64().ok_or("Socket ACK status missing")?;
-      traffic::record(op,"ws_ack_received",1);
-      traffic::ack_status(op,status);
+      let response:Value=match serde_json::from_str(&text){
+       Ok(value)=>value,Err(_)=>{traffic::receipt_ack(op,None);return Err("Invalid socket response".into())}
+      };
+      if response["id"].as_u64()!=Some(id){traffic::receipt_ack(op,None);return Err("Socket ACK ID mismatch".into())}
+      let status=response["status"].as_u64();
+      traffic::receipt_ack(op,status);
+      let status=status.ok_or("Socket ACK status missing")?;
       if traffic::has_turso(op){traffic::receipt(op,&response["traffic"]);}
       return Ok((status,response["data"].clone()))
      },
