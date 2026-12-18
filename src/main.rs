@@ -9,6 +9,7 @@ mod cleanup;
 mod schedule;
 mod change_schedule;
 mod materials;
+mod firebird_query_opt;
 mod mirror;
 mod cloud_socket;
 mod polling;
@@ -273,25 +274,15 @@ fn read_with_conn(c: &Config, password: &str, conn: &mut Option<rsfbclient::Simp
     read_from_db(&mut fresh)
 }
 fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> {
-    // Cache schema column presence once per process so 20s polls do not repeat 3 system-catalog queries.
+    // Cache schema column presence once per process; only a cold read sends
+    // a single catalog request before the unchanged realtime data query.
     static SCHEMA_FLAGS: std::sync::OnceLock<(bool, bool, bool)> = std::sync::OnceLock::new();
     let (has_mend, has_pick, has_today) = match SCHEMA_FLAGS.get().copied() {
         Some(flags) => flags,
         None => {
-            let mend_rows: Vec<(i64,)> = db.query(
-                "SELECT COUNT(*) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='SCHEDULE' AND TRIM(RDB$FIELD_NAME)='MEND'", ()
-            ).map_err(|e| e.to_string())?;
-            let pick_rows: Vec<(i64,)> = db.query(
-                "SELECT COUNT(*) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='MACHINEWORK' AND TRIM(RDB$FIELD_NAME)='REALPICKQTY'", ()
-            ).map_err(|e| e.to_string())?;
-            let today_rows: Vec<(i64,)> = db.query(
-                "SELECT COUNT(*) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='MACHINEWORK' AND TRIM(RDB$FIELD_NAME)='TODAYQTYNG'", ()
-            ).map_err(|e| e.to_string())?;
-            let flags = (
-                mend_rows.first().is_some_and(|r| r.0 > 0),
-                pick_rows.first().is_some_and(|r| r.0 > 0),
-                today_rows.first().is_some_and(|r| r.0 > 0),
-            );
+            let rows: Vec<(i64, i64, i64)> = db.query(firebird_query_opt::REALTIME_SCHEMA_SQL, ())
+                .map_err(|e| e.to_string())?;
+            let flags = firebird_query_opt::schema_flags(rows.first().copied());
             let _ = SCHEMA_FLAGS.set(flags);
             flags
         }
