@@ -34,7 +34,10 @@ test('agent owns a metadata-only localhost JSON version API',()=>{
  assert.ok(server.includes('fn json_version(path:&Path)->Option<String>'))
  assert.ok(server.includes('"machines":json_version(&state.data_path)'))
  assert.ok(server.includes('"schedule":json_version(&state.data_path.with_file_name("schedule-local.json"))'))
- assert.ok(server.includes('TcpListener::bind("127.0.0.1:8787")'))
+ assert.ok(server.includes('TcpListener::bind(format!("127.0.0.1:{LOCAL_PORT}"))'))
+ assert.match(server, /#\[cfg\(not\(feature = "launcher-ci-loopback"\)\)\]\s*const LOCAL_PORT: &str = "8787";/)
+ assert.match(server, /#\[cfg\(feature = "launcher-ci-loopback"\)\]\s*const LOCAL_PORT: &str = "48787";/)
+ assert.ok(server.includes('!local_host_allowed(&host)'))
 })
 test('version watchdog reacts to machine, schedule and settings modifications',async()=>{
  const start=dashboard.indexOf('    async function checkLocalJsonVersions() {')
