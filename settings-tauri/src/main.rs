@@ -170,7 +170,7 @@ fn close_after_update(app:tauri::AppHandle,tracker:tauri::State<'_,Tracker>)->Re
  if tracker.0.lock().map_err(|_|"更新状態を取得できません。")?.staged{app.exit(0);Ok(())}else{Err("更新の準備が完了していません。".into())}
 }
 #[tauri::command]
-fn save_traffic_csv(csv:String)->Result<String,String>{if csv.len()>1_000_000{return Err("CSVが大きすぎます。".into())}let dir=root()?.join("data");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let path=dir.join("traffic-export.csv");fs::write(&path,format!("\u{feff}{csv}")).map_err(|e|e.to_string())?;Ok(path.display().to_string())}
+fn save_traffic_csv(csv:String,detailed:Option<bool>)->Result<String,String>{if csv.len()>1_000_000{return Err("CSVが大きすぎます。".into())}let dir=root()?.join("data");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let path=dir.join(if detailed==Some(true){"traffic-diagnostics.csv"}else{"traffic-export.csv"});fs::write(&path,format!("\u{feff}{csv}")).map_err(|e|e.to_string())?;Ok(path.display().to_string())}
 #[tauri::command]
 async fn traffic_stats(days:u64)->Result<Value,String>{tauri::async_runtime::spawn_blocking(move||traffic::snapshot(days)).await.map_err(|_|"通信統計を読み込めません。".into())}
 #[tauri::command]

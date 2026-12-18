@@ -51,11 +51,33 @@ void init();setInterval(status,15000);setInterval(pollUpdate,750);
 const trafficCols=['worker_http','ws_sent','ws_received','turso_requests','turso_receipt_missing','firebird_reads','avg_ms','github_http'];
 const trafficLabels={worker_http:'Worker HTTP試行（WS接続含む）',worker_http_response:'Worker HTTP応答',ws_attempt:'WebSocket送信試行',ws_sent:'WebSocket送信',ws_received:'WebSocket受信',ws_connected:'WebSocket接続成功',ws_handshake:'WebSocket接続試行',turso_requests:'Turso HTTP試行（確認済み）',turso_responses:'Turso HTTP応答',turso_http_ok:'Turso HTTP成功',turso_pipeline_ok:'Tursoパイプライン成功',turso_receipt_missing:'Turso通信数不明（操作数）',firebird_reads:'Firebird読取処理',avg_ms:'Firebird平均応答 ms',github_http:'GitHub HTTP試行',http_error:'HTTPエラー',ws_error:'WSエラー',firebird_error:'Firebirdエラー'};
 const opNames={lease:'稼働権限',presence:'端末状態',sync:'生産データ',schedule:'生産予定',cache:'待機キャッシュ',aliases:'別名',status_colors:'状態色',socket:'WS接続',production:'生産読取',materials:'原料読取',health:'接続確認',update_check:'更新確認',update_download:'更新取得'};
+const trafficDiagnosticKeys=new Set(['http_error','http_transport_error','firebird_error','ws_error','ws_handshake','ws_connected','ws_first_connection','ws_reconnected','ws_ack_received','ws_disconnect','ws_connect_failed','ws_keepalive_failed','ws_send_failed','ws_read_failed','ws_peer_closed','ws_ack_mismatch','ws_deadline','ws_invalid_reply','ws_protocol_failed','ws_upgrade_http_error','ws_upgrade_transport_error','ws_fallback_http','heartbeat_failed']);
+function trafficDiagnosticRows(operations){
+ return Object.entries(operations||{}).flatMap(([op,counts])=>{
+  if(!Object.hasOwn(opNames,op))return [];
+  return Object.entries(counts||{}).filter(([key,value])=>
+   (trafficDiagnosticKeys.has(key)||/^(?:http_status_|ws_ack_status_)[1-5][0-9]{2}$/.test(key))&&Number.isSafeInteger(value)&&value>0
+  ).sort(([a],[b])=>a.localeCompare(b)).map(([key,value])=>[op,key,value]);
+ });
+}
+function trafficDiagnosticsCsv(data){
+ const lines=data.hours.flatMap(({hour,operations})=>/^\d{4}-\d{2}-\d{2} \d{2}:00$/.test(hour)?
+  trafficDiagnosticRows(operations).map(([op,key,count])=>[hour,op,key,count].join(',')):[]
+ );
+ return ['hour_jst,operation,metric,count',...lines].join('\r\n');
+}
+function showTrafficDiagnostics(operations){
+ const el=$('trafficDiagnostics');el.replaceChildren();
+ for(const [op,key,n] of trafficDiagnosticRows(operations)){
+  const row=document.createElement('tr');row.append(cell('td',opNames[op]),cell('td',key),cell('td',n));el.append(row);
+ }
+}
 let trafficData=null,trafficBusy=false;
 function stat(c,k){if(k==='avg_ms')return c.firebird_reads?Math.round((c.firebird_ms||0)/c.firebird_reads):0;return c[k]||0}
 function cell(tag,value){const e=document.createElement(tag);e.textContent=String(value);return e}
-function rows(id,items,cols){const el=$(id);el.replaceChildren();for(const [name,c] of items){const tr=document.createElement('tr');tr.append(cell('td',name));for(const k of cols)tr.append(cell('td',k==='errors'?(c.http_error||0)+(c.ws_error||0)+(c.firebird_error||0):stat(c,k)));el.append(tr)}}
-async function refreshTraffic(){if($('traffic').hidden||trafficBusy)return;trafficBusy=true;try{const data=await invoke('traffic_stats',{days:Number($('trafficDays').value)});trafficData=data;const totals=$('trafficTotals');totals.replaceChildren();for(const [k,label] of Object.entries(trafficLabels)){const box=document.createElement('div');box.append(cell('small',label),cell('strong',stat(data.totals,k).toLocaleString('ja-JP')));totals.append(box)}rows('trafficHours',data.hours.slice().reverse().map(x=>[x.hour,x.counts]),trafficCols);rows('trafficOps',Object.entries(data.operations).map(([k,c])=>[opNames[k]||k,c]),['worker_http','ws_sent','ws_received','turso_requests','turso_receipt_missing','errors']);$('trafficStatus').textContent='更新：'+new Date().toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo'})+' JST ・ DO換算の目安：'+Math.ceil((data.totals.ws_received||0)/20)+'（受信したACKを基にした参考値、請求値ではありません）';}catch(e){$('trafficStatus').textContent=String(e)}finally{trafficBusy=false}}
+function rows(id,items,cols){const el=$(id);el.replaceChildren();for(const [name,c] of items){const tr=document.createElement('tr');tr.append(cell('td',name));for(const k of cols)tr.append(cell('td',stat(c,k)));el.append(tr)}}
+async function refreshTraffic(){if($('traffic').hidden||trafficBusy)return;trafficBusy=true;try{const data=await invoke('traffic_stats',{days:Number($('trafficDays').value)});trafficData=data;const totals=$('trafficTotals');totals.replaceChildren();for(const [k,label] of Object.entries(trafficLabels)){const box=document.createElement('div');box.append(cell('small',label),cell('strong',stat(data.totals,k).toLocaleString('ja-JP')));totals.append(box)}rows('trafficHours',data.hours.slice().reverse().map(x=>[x.hour,x.counts]),trafficCols);rows('trafficOps',Object.entries(data.operations).map(([k,c])=>[opNames[k]||k,c]),['worker_http','ws_sent','ws_received','turso_requests','turso_receipt_missing']);showTrafficDiagnostics(data.operations);$('trafficStatus').textContent='更新：'+new Date().toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo'})+' JST ・ DO換算の目安：'+Math.ceil((data.totals.ws_received||0)/20)+'（受信テキスト数による参考値、請求値ではありません）';}catch(e){$('trafficStatus').textContent=String(e)}finally{trafficBusy=false}}
 $('trafficDays').addEventListener('change',()=>void refreshTraffic());
 $('trafficExport').addEventListener('click',async()=>{if(!trafficData)return;try{const csv=['hour,'+trafficCols.join(','),...trafficData.hours.map(x=>[x.hour,...trafficCols.map(k=>stat(x.counts,k))].join(','))].join('\r\n');const path=await invoke('save_traffic_csv',{csv});$('trafficStatus').textContent='CSV保存：'+path;}catch(e){$('trafficStatus').textContent=String(e)}});
+$('trafficDiagnosticsExport').addEventListener('click',async()=>{if(!trafficData)return;try{const csv=trafficDiagnosticsCsv(trafficData);const path=await invoke('save_traffic_csv',{csv,detailed:true});$('trafficStatus').textContent='CSV保存：'+path;}catch(e){$('trafficStatus').textContent=String(e)}});
 setInterval(refreshTraffic,5000);
