@@ -11,7 +11,6 @@ on:
       - '!local-vue/**'
       - 'local-vue/package.json'
       - '!.github/workflows/web-release.yml'
-      - '!.github/workflows/build.yml'
       - '!AGENTS.md'
   pull_request:
     branches: [main]
@@ -29,6 +28,8 @@ jobs:
   pr_verify:
     if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
     runs-on: windows-latest
+    outputs:
+      release_needed: ${{ steps.release_gate.outputs.needed }}
     permissions:
       contents: read
     steps:
@@ -58,14 +59,37 @@ jobs:
           if ((Get-FileHash release-package/mics-core-a.exe -Algorithm SHA256).Hash -ne (Get-FileHash release-package/mics-core-b.exe -Algorithm SHA256).Hash) { throw 'Initial Core A/B differ' }
           if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
 
+      - name: Check unpublished version after main verification
+        id: release_gate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: powershell
+        env:
+          CORE_VERSION: ${{ steps.core.outputs.version }}
+        run: |
+          if($env:CORE_VERSION -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid release version'}
+          $existing=git ls-remote origin "refs/tags/v$env:CORE_VERSION"
+          if($LASTEXITCODE -ne 0){throw 'Release tag lookup failed'}
+          $needed=if([string]::IsNullOrWhiteSpace($existing)){'true'}else{'false'}
+          "needed=$needed" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding ascii -Append
+
   build:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: pr_verify
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && ((github.event_name == 'push' && needs.pr_verify.result == 'success' && needs.pr_verify.outputs.release_needed == 'true') || (github.event_name == 'workflow_dispatch' && needs.pr_verify.result == 'skipped'))
     runs-on: [self-hosted, Windows, X64, mics-signing]
     environment: signed-release
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Require current reviewed main
+        shell: powershell
+        env:
+          APPROVED_SHA: ${{ github.sha }}
+        run: |
+          $remote=git ls-remote origin refs/heads/main
+          if($LASTEXITCODE -ne 0 -or !$remote -or ($remote -split '\s+')[0] -ne $env:APPROVED_SHA){throw 'Main changed; refuse stale release'}
       - name: Verify signing prerequisites before compilation
         shell: powershell
         run: ./scripts/sign-release.ps1 -PreflightOnly
@@ -111,6 +135,8 @@ jobs:
         id: check_tag
         shell: powershell
         run: |
+          $remote=git ls-remote origin refs/heads/main
+          if($LASTEXITCODE -ne 0 -or !$remote -or ($remote -split '\s+')[0] -ne $env:GITHUB_SHA){throw 'Main changed; refuse stale release'}
           $tag = "v${{ steps.core.outputs.version }}"
           $existing = git ls-remote origin "refs/tags/$tag"
           if($LASTEXITCODE -ne 0){throw "Release tag check failed"}

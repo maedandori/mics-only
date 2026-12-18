@@ -8,7 +8,12 @@ const a=fs.readFileSync('scripts/apply-update.ps1','utf8');
 for(const v of [l,s,a]){assert.ok(v.includes(thumb));assert.ok(v.includes('Get-AuthenticodeSignature'));assert.ok(v.includes("'Valid'"));}
 assert.ok(l.indexOf('verify_release_signature(&core)?;')<l.indexOf('binary_version(&core)?'));
 assert.ok(s.indexOf('MAEDANDORI signature invalid')<s.indexOf('if($updateLauncher){Probe-Version'));
-assert.ok(w.includes("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"));
+assert.ok(w.includes("github.ref == 'refs/heads/main'"));
+assert.ok(w.includes("github.event_name == 'workflow_dispatch' && needs.pr_verify.result == 'skipped'"));
+assert.ok(w.includes("github.event_name == 'push' && needs.pr_verify.result == 'success' && needs.pr_verify.outputs.release_needed == 'true'"));
+assert.ok(w.includes('needs: pr_verify')&&w.includes('!cancelled()'));
+assert.ok(w.includes('Check unpublished version after main verification')&&w.includes('git ls-remote origin "refs/tags/v$env:CORE_VERSION"'));
+assert.ok(w.includes('Require current reviewed main')&&w.includes('Main changed; refuse stale release'));
 assert.ok(w.indexOf('run: ./scripts/sign-release.ps1')<w.indexOf('name: Package portable ZIP'));
 assert.ok(w.includes('dist/MAEDANDORI-Runner.cer'));
 console.log('SIGNATURE_CONTRACT_OK');
