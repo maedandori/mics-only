@@ -84,16 +84,13 @@ fn parse_plan_quantity(raw:&str)->Option<i64>{
  integer.parse::<i64>().ok().filter(|n|*n>=0&&*n<=9_007_199_254_740_991)
 }
 
-fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&str)->Result<Vec<Value>,String>{
- let mut b=rsfbclient::builder_pure_rust();
- b.host(host).port(port).db_name(db_name).user(user).pass(password);
- b.with_transaction(|t|t.read_only().no_wait());
- let mut db=b.connect().map_err(|e|e.to_string())?;
+fn read(db:&mut impl Queryable,first:&str,end:&str,materials:&BTreeMap<String,super::materials::MaterialProfile>)->Result<Vec<Value>,String>{
  static SCHEDULE_FIELDS:std::sync::OnceLock<(BTreeSet<String>,Vec<String>)>=std::sync::OnceLock::new();
  let (known,extra)=match SCHEDULE_FIELDS.get(){
-  Some(fields)=>fields.clone(),
+  Some(fields)=>{super::firebird_link::record_cache(true);fields.clone()},
   None=>{
-   let fields:Vec<(String,i64,i64)>=db.query(
+   super::firebird_link::record_cache(false);
+   let fields:Vec<(String,i64,i64)>=super::firebird_link::query(db,
     "SELECT TRIM(RF.RDB$FIELD_NAME),CAST(F.RDB$FIELD_TYPE AS BIGINT),CAST(COALESCE(F.RDB$CHARACTER_LENGTH,F.RDB$FIELD_LENGTH,0) AS BIGINT) FROM RDB$RELATION_FIELDS RF JOIN RDB$FIELDS F ON F.RDB$FIELD_NAME=RF.RDB$FIELD_SOURCE WHERE RF.RDB$RELATION_NAME='SCHEDULE' AND COALESCE(F.RDB$DIMENSIONS,0)=0",()
    ).map_err(|e|e.to_string())?;
    let known:BTreeSet<String>=fields.iter().map(|(f,_,_)|f.to_ascii_uppercase()).collect();
@@ -110,9 +107,10 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
  }
  static MORDER_FIELDS:std::sync::OnceLock<BTreeSet<String>>=std::sync::OnceLock::new();
  let morder_known=match MORDER_FIELDS.get(){
-  Some(fields)=>fields.clone(),
+  Some(fields)=>{super::firebird_link::record_cache(true);fields.clone()},
   None=>{
-   let fields:Vec<(String,)>=db.query(
+   super::firebird_link::record_cache(false);
+   let fields:Vec<(String,)>=super::firebird_link::query(db,
     "SELECT TRIM(RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='MORDER'",()
    ).map_err(|e|e.to_string())?;
    let set:BTreeSet<String>=fields.into_iter().map(|(f,)|f.to_ascii_uppercase()).collect();
@@ -148,10 +146,9 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
   WHERE COALESCE(S.DELETEFLG,0)=0 AND S.MACHINENO IN (5,6,7,8,10,11,12,13,14,15,16,17,18,19) \
   AND S.MSTART < TIMESTAMP '{end}' AND (S.MEND >= TIMESTAMP '{first}' OR S.MSTART >= TIMESTAMP '{first}') \
   ORDER BY S.MACHINENO,S.MSTART,S.MACHINESEQ,S.MORDERNO");
- let rows:Vec<Row>=db.query(&sql,()).map_err(|e|e.to_string())?;
+ let rows:Vec<Row>=super::firebird_link::query(db,&sql,()).map_err(|e|e.to_string())?;
  if rows.len()>20000{return Err("Schedule exceeds local cache limit".into())}
  let mut out=Vec::new();
- let materials=super::materials::schedule_material_profiles();
  let mut mapped=0usize;
  for row in rows{
   let get=|i:usize|row.get::<String>(i).map_err(|e|e.to_string());
@@ -203,10 +200,10 @@ fn read(host:&str,port:u16,db_name:&str,user:&str,password:&str,first:&str,end:&
 pub fn local_path()->PathBuf {
     super::local_web::default_snapshot_path().with_file_name("schedule-local.json")
 }
-pub fn collect(c:&super::Config,password:&str)->Result<Value,String>{
+pub fn collect_from_db(db:&mut impl Queryable,materials:&BTreeMap<String,super::materials::MaterialProfile>)->Result<Value,String>{
     let (from,_to,local_end)=window();
     let sampled_at=Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true);
-    let rows=read(&c.host,c.port,&c.database,&c.user,password,&from,&local_end)?;
+    let rows=read(db,&from,&local_end,materials)?;
     if rows.is_empty(){return Err("Schedule returned no rows; keeping previous local cache".into())}
     Ok(json!({"from":from,"to":local_end,"rows":rows,"schedule_sampled_at":sampled_at}))
 }
