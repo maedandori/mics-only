@@ -151,13 +151,30 @@ runs:
     - name: Verify Windows launcher recovery and child lifetime
       if: inputs.run-runtime-tests == 'true'
       shell: powershell
-      run: ./scripts/test-launcher.ps1
+      run: |
+        # Save only the two CI loopback binaries in a runner-temporary directory;
+        # restore the normal build before packaging/version/signature checks.
+        $ciBin=Join-Path $env:RUNNER_TEMP ("mics-launcher-ci-"+[guid]::NewGuid())
+        New-Item -ItemType Directory -Path $ciBin | Out-Null
+        try {
+          cargo build --release --features launcher-ci-loopback --bin mics-only --bin mics-core
+          if($LASTEXITCODE -ne 0){throw 'Isolated launcher test build failed'}
+          Copy-Item target/release/mics-only.exe,target/release/mics-core.exe $ciBin
+          cargo build --release
+          if($LASTEXITCODE -ne 0){throw 'Restoring feature-free release build failed'}
+          ./scripts/test-launcher.ps1 -BinDir $ciBin
+        } finally {
+          Remove-Item -LiteralPath $ciBin -Recurse -Force -ErrorAction SilentlyContinue
+        }
     - name: Verify offline signature release contract
       shell: powershell
       run: node scripts/test-release-signature-contract.mjs
     - name: Verify bottom update menu and explicit unblock control
       shell: powershell
       run: node scripts/test-settings-update-menu.mjs
+    - name: Test Firebird diagnostics renderer
+      shell: powershell
+      run: node --test scripts/test-firebird-traffic-ui.mjs
     - name: Test and build Japanese Tauri Settings
       shell: powershell
       run: |

@@ -7,3 +7,5 @@ database=D:\MICS\DATA.FDB
 user=READONLY
 coordinator_url=https://YOUR-WORKER.workers.dev/api/mics-failover
 interval_seconds=30
+; Optional; leave fresh until the target Firebird server has been validated.
+firebird_connection_mode=fresh

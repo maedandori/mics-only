@@ -9,11 +9,15 @@ mod cleanup;
 mod schedule;
 mod change_schedule;
 mod materials;
+mod firebird_query_opt;
 mod mirror;
 mod cloud_socket;
 mod polling;
 mod traffic;
 mod lease_health;
+mod firebird_link;
+mod firebird_telemetry;
+use firebird_link::{Event as FbEvent, Link as FirebirdLink, Mode as FirebirdMode, PollError as FirebirdPollError};
 use lease_health::{Channel as HealthChannel,LeaseHealth};
 use std::sync::OnceLock;
 static LEASE_HEALTH: OnceLock<std::sync::Mutex<LeaseHealth>>=OnceLock::new();
@@ -78,6 +82,7 @@ fn remaining_poll_seconds(last: Option<std::time::Instant>, interval: u64) -> u6
 struct Config {
     enabled: bool, agent_id: String, host: String, port: u16,
     database: String, user: String, coordinator_url: String, interval: u64, display_name: String,
+    firebird_connection_mode: FirebirdMode,
 }
 impl Config {
     fn load() -> Result<Self, String> {
@@ -105,6 +110,7 @@ impl Config {
             coordinator_url: field("coordinator_url"),
             interval: field("interval_seconds").parse().map_err(|_| "Invalid interval")?,
             display_name: field("display_name"),
+            firebird_connection_mode: FirebirdMode::from_ini(&field("firebird_connection_mode")),
         };
         config.validate()?;
         Ok(config)
@@ -261,37 +267,29 @@ fn lease_wait_seconds()->u64{
         state.2.map(|at|at.saturating_duration_since(std::time::Instant::now()).as_secs().max(1)).unwrap_or(20)
     })
 }
-fn connect_firebird(c: &Config, password: &str) -> Result<rsfbclient::SimpleConnection, String> {
+fn connect_firebird(c: &Config, password: &str) -> Result<rsfbclient::SimpleConnection, rsfbclient::FbError> {
     let mut b = rsfbclient::builder_pure_rust();
     b.host(&c.host).port(c.port).db_name(&c.database).user(&c.user).pass(password);
     b.with_transaction(|tr| tr.read_only().no_wait());
-    b.connect().map(Into::into).map_err(|e| e.to_string())
+    b.connect().map(Into::into)
 }
-fn read_with_conn(c: &Config, password: &str, conn: &mut Option<rsfbclient::SimpleConnection>) -> Result<Value, String> {
-    *conn = None;
-    let mut fresh = connect_firebird(c, password)?;
-    read_from_db(&mut fresh)
+fn firebird_cycle<T>(
+    link: &mut FirebirdLink<rsfbclient::SimpleConnection>, c: &Config, password: &str,
+    grant: &Lease, apply_read_backoff: bool, read: impl FnOnce(&mut rsfbclient::SimpleTransaction<'_>) -> Result<T,String>,
+) -> Result<T,FirebirdPollError> {
+    link.run(grant.epoch, apply_read_backoff, || grant.valid(&c.agent_id) && !core_drain_requested(),
+        std::time::Instant::now, || connect_firebird(c,password), |db| firebird_link::transaction(db,read))
 }
-fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> {
-    // Cache schema column presence once per process so 20s polls do not repeat 3 system-catalog queries.
+fn read_from_db(db: &mut impl Queryable) -> Result<Value, String> {
+    // One schema probe only when the process cache is cold; warm polls run the unchanged data SELECT.
     static SCHEMA_FLAGS: std::sync::OnceLock<(bool, bool, bool)> = std::sync::OnceLock::new();
     let (has_mend, has_pick, has_today) = match SCHEMA_FLAGS.get().copied() {
-        Some(flags) => flags,
+        Some(flags) => { firebird_link::record_cache(true); flags },
         None => {
-            let mend_rows: Vec<(i64,)> = db.query(
-                "SELECT COUNT(*) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='SCHEDULE' AND TRIM(RDB$FIELD_NAME)='MEND'", ()
-            ).map_err(|e| e.to_string())?;
-            let pick_rows: Vec<(i64,)> = db.query(
-                "SELECT COUNT(*) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='MACHINEWORK' AND TRIM(RDB$FIELD_NAME)='REALPICKQTY'", ()
-            ).map_err(|e| e.to_string())?;
-            let today_rows: Vec<(i64,)> = db.query(
-                "SELECT COUNT(*) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='MACHINEWORK' AND TRIM(RDB$FIELD_NAME)='TODAYQTYNG'", ()
-            ).map_err(|e| e.to_string())?;
-            let flags = (
-                mend_rows.first().is_some_and(|r| r.0 > 0),
-                pick_rows.first().is_some_and(|r| r.0 > 0),
-                today_rows.first().is_some_and(|r| r.0 > 0),
-            );
+            firebird_link::record_cache(false);
+            let rows: Vec<(i64, i64, i64)> = firebird_link::query(db,firebird_query_opt::REALTIME_SCHEMA_SQL, ())
+                .map_err(|e| e.to_string())?;
+            let flags = firebird_query_opt::schema_flags(rows.first().copied());
             let _ = SCHEMA_FLAGS.set(flags);
             flags
         }
@@ -331,7 +329,7 @@ fn read_from_db(db: &mut rsfbclient::SimpleConnection) -> Result<Value, String> 
          ORDER BY W.MACHINENO"
     );
     type Row = (String,String,String,String,String,String,String,String,String,String,String,String,String);
-    let rows: Vec<Row> = db.query(&sql, ()).map_err(|e| e.to_string())?;
+    let rows: Vec<Row> = firebird_link::query(db,&sql, ()).map_err(|e| e.to_string())?;
     let qty = |s: &str| s.trim().parse::<i64>().unwrap_or(0).max(0);
     let mut result: BTreeMap<i32, Value> = BTreeMap::new();
     for (machine, order, status, product, tool_no, mold, good, bad_pair, staff, plan, cycle, scheduled_end, pick) in rows {
@@ -752,7 +750,8 @@ fn run(c: Config) -> Result<(), String> {
     }
     local_web::start(local.clone())?;
     #[cfg(windows)] web_update::start();
-    let mut firebird_conn: Option<rsfbclient::SimpleConnection> = None;
+    firebird_link::register_observer(firebird_telemetry::observe);
+    let mut firebird_conn = FirebirdLink::new(c.firebird_connection_mode);
     
     // Fetch alias from D1 in the agent, not from the browser. Works in standby,
     // active and mirror-only modes and never blocks the web UI.
@@ -838,7 +837,7 @@ fn run(c: Config) -> Result<(), String> {
     loop {
         if core_drain_requested(){
             clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
-            drop(firebird_conn.take());return Ok(())
+            firebird_conn.release();return Ok(())
         }
         local.schedule_next_poll(None); // Current agent cycle is in progress.
         drain_presence(&presence_inbox,&local);
@@ -850,7 +849,7 @@ fn run(c: Config) -> Result<(), String> {
         // Stop renewing immediately on sustained failure. Let the existing fenced
         // grant expire naturally after closing Firebird; no early overlapping read.
         if let Some((reason,seconds))=health(|h|h.yield_now(std::time::Instant::now())){
-            drop(firebird_conn.take());previous_hash.clear();clear_cloud_job(&cloud_jobs);
+            firebird_conn.release();previous_hash.clear();clear_cloud_job(&cloud_jobs);
             schedule_uploads.set_epoch(0);last_data_poll=None;schedule_polled_at=None;
             LEASE_CACHE.with(|cell|*cell.borrow_mut()=(None,None,None));
             local.set_mode("COOLDOWN");TEL_MODE.store(5,Ordering::Relaxed);
@@ -860,6 +859,7 @@ fn run(c: Config) -> Result<(), String> {
             Ok(Some(lease)) => {
                 set_health_epoch(lease.epoch);
                 if ready_epoch!=lease.epoch{production_ready=false;ready_epoch=lease.epoch;schedule_budget.reset();material_budget.reset();}
+                firebird_conn.set_epoch(lease.epoch);
                 schedule_uploads.set_epoch(lease.epoch);
                 local.set_mode("ACTIVE");
                 TEL_MODE.store(1,Ordering::Relaxed);
@@ -883,20 +883,33 @@ fn run(c: Config) -> Result<(), String> {
                 if production_due {
                 production_ready=false;
                 // Refresh a near-expiry grant before opening another Firebird connection.
-                let read_grant=acquire(&c,&coordinator_token);
-                if !matches!(read_grant,Ok(Some(ref grant)) if grant.epoch==lease.epoch){
-                    local.set_mode("STANDBY");local.record_sync("LEASE_LOST");
-                    firebird_conn=None;previous_hash.clear();last_data_poll=None;schedule_polled_at=None;clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
-                    thread::sleep(Duration::from_secs(lease_wait_seconds()));continue
-                }
+                let read_grant=match acquire(&c,&coordinator_token) {
+                    Ok(Some(grant)) if grant.epoch==lease.epoch => grant,
+                    _ => {
+                        local.set_mode("STANDBY");local.record_sync("LEASE_LOST");
+                        firebird_conn.release();previous_hash.clear();last_data_poll=None;schedule_polled_at=None;clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                        thread::sleep(Duration::from_secs(lease_wait_seconds()));continue
+                    }
+                };
                 let read_started=std::time::Instant::now();
-                let result=read_with_conn(&c,&db_password,&mut firebird_conn);
+                let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&read_grant,true,|db|read_from_db(db));
                 let elapsed=read_started.elapsed();
                 last_data_poll=Some(std::time::Instant::now());
+                if matches!(result,Err(FirebirdPollError::Fenced)) || !read_grant.valid(&c.agent_id) || core_drain_requested() {
+                    local.record_sync("LEASE_LOST");
+                    eprintln!("LEASE_EXPIRED_DURING_READ");
+                    firebird_conn.release();previous_hash.clear();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                    // Do not start optional reads or publish any sample from this grant.
+                    continue
+                }
+                if matches!(result,Err(FirebirdPollError::Backoff)) {
+                    local.record_sync("READ_FAILED");
+                } else {
                 let read_ok=result.as_ref().is_ok_and(|data|data["machines"].as_array().is_some_and(|a|!a.is_empty()));
                 TEL_FB_ELAPSED_MS.store(elapsed.as_millis().min(i64::MAX as u128) as i64,Ordering::Relaxed);
                 TEL_FB_OK.store(if read_ok{2}else{1},Ordering::Relaxed);
                 traffic::firebird("production",elapsed,read_ok);
+                firebird_link::observe(&[FbEvent::Realtime{elapsed,ok:read_ok}]);
                 observe_health(lease.epoch,HealthChannel::Production,read_ok);
                 if polling.observe(elapsed,read_ok){
                     local.set_poll_interval(polling.production_seconds());
@@ -904,11 +917,7 @@ fn run(c: Config) -> Result<(), String> {
                 }
                 match result {
                     Ok(mut data) => {
-                        if !read_grant.as_ref().ok().and_then(|g|g.as_ref()).is_some_and(|g|g.valid(&c.agent_id)){
-                            local.record_sync("LEASE_LOST");
-                            firebird_conn=None;previous_hash.clear();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
-                            eprintln!("LEASE_EXPIRED_DURING_READ");
-                        } else if data["machines"].as_array().is_none_or(|a| a.is_empty()) {
+                        if data["machines"].as_array().is_none_or(|a| a.is_empty()) {
                             local.record_sync("READ_EMPTY");
                             eprintln!("MICS_READ_EMPTY: refused to overwrite current data");
                         } else {
@@ -925,32 +934,39 @@ fn run(c: Config) -> Result<(), String> {
                                 }
                             }
                             let machines_slice=data["machines"].as_array().cloned().unwrap_or_default();
-                            if let Ok(Some(new_lease))=read_grant{
-                                submit_cloud_job(&cloud_jobs,CloudJob{lease:new_lease,machines:machines_slice,sampled_at:now_rfc3339,now_ms});
+                            if read_grant.valid(&c.agent_id) && !core_drain_requested(){
+                                submit_cloud_job(&cloud_jobs,CloudJob{lease:read_grant,machines:machines_slice,sampled_at:now_rfc3339,now_ms});
+                            } else {
+                                firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                             }
                         }
                     }
                     Err(e) => {local.record_sync("READ_FAILED");eprintln!("MICS_READ_FAILED {e}");},
                 }
+                } // actual read attempt (not backoff)
                 } // production_due
                 if health(|h|h.reason(std::time::Instant::now())).is_some(){continue}
                 if core_drain_requested(){
                     clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
-                    drop(firebird_conn.take());return Ok(())
+                    firebird_conn.release();return Ok(())
                 }
                 let mut schedule_ran=false;
                 if schedule_due&&schedule_budget.allow(std::time::Instant::now(),last_data_poll,polling.production_seconds(),production_ready){
                     // A valid coordinator lease is required before opening Firebird
                     // even for the local-only schedule cache.
-                    if let Ok(Some(grant))=acquire(&c,&coordinator_token){
-                        if grant.epoch==lease.epoch{
+                    match acquire(&c,&coordinator_token){
+                        Ok(Some(grant)) if grant.epoch==lease.epoch=>{
                             let started=std::time::Instant::now();
                             schedule_ran=true;
-                            let result=schedule::collect(&c,&db_password);
+                            let materials=materials::schedule_material_profiles();
+                            let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&grant,false,
+                                |db|schedule::collect_from_db(db,&materials));
                             let elapsed=started.elapsed();
                             schedule_budget.finish(elapsed);
-                            traffic::firebird("schedule",elapsed,result.is_ok());
-                             observe_health(grant.epoch,HealthChannel::ScheduleRead,result.is_ok());
+                            if !matches!(result,Err(FirebirdPollError::Backoff|FirebirdPollError::Fenced)) {
+                                traffic::firebird("schedule",elapsed,result.is_ok());
+                                observe_health(grant.epoch,HealthChannel::ScheduleRead,result.is_ok());
+                            }
                             // Slow schedule reads do not represent the fast production query.
                             match result{
                                 Ok(cache) if grant.valid(&c.agent_id)=>{
@@ -961,26 +977,45 @@ fn run(c: Config) -> Result<(), String> {
                                         Ok(Some(upload_lease)) if upload_lease.epoch==lease.epoch=>{
                                             schedule_uploads.submit(upload_lease,cache);
                                         },
-                                        _=>eprintln!("MICS_SCHEDULE_LEASE_LOST")
+                                        _=>{
+                                            firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                                            eprintln!("MICS_SCHEDULE_LEASE_LOST");continue
+                                        }
                                     }
                                 },
-                                Ok(_)=>{schedule_polled_at=Some(std::time::Instant::now());eprintln!("LOCAL_SCHEDULE_LEASE_EXPIRED");},
+                                Ok(_)|Err(FirebirdPollError::Fenced)=>{
+                                    firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                                    schedule_polled_at=Some(std::time::Instant::now());
+                                    eprintln!("LOCAL_SCHEDULE_LEASE_EXPIRED");continue
+                                },
+                                Err(FirebirdPollError::Backoff)=>{},
                                 Err(e)=>{schedule_polled_at=Some(std::time::Instant::now());eprintln!("LOCAL_SCHEDULE_FAILED {e}");}
                             }
+                        }
+                        _=>{
+                            firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                            continue
                         }
                     }
                 }
                 if core_drain_requested(){
                     clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
-                    drop(firebird_conn.take());return Ok(())
+                    firebird_conn.release();return Ok(())
                 }
                 if health(|h|h.reason(std::time::Instant::now())).is_some(){continue}
                 if material_due && !schedule_ran
-                    && material_budget.allow(std::time::Instant::now(),last_data_poll,polling.production_seconds(),production_ready)
-                    && matches!(acquire(&c,&coordinator_token),Ok(Some(ref grant)) if grant.epoch==lease.epoch){
-                    materials_polled_at=Some(std::time::Instant::now());
+                    && material_budget.allow(std::time::Instant::now(),last_data_poll,polling.production_seconds(),production_ready){
+                    match acquire(&c,&coordinator_token) {
+                    Ok(Some(grant)) if grant.epoch==lease.epoch=>{
                     let started=std::time::Instant::now();
-                    let result=materials::sync(&c,&db_password);
+                    let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&grant,false,|db|materials::read_catalog(db));
+                    if matches!(result,Err(FirebirdPollError::Fenced)) || !grant.valid(&c.agent_id) {
+                        firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                        continue
+                    }
+                    if !matches!(result,Err(FirebirdPollError::Backoff)) {
+                    materials_polled_at=Some(std::time::Instant::now());
+                    let result=result.map_err(|err|err.to_string()).and_then(materials::publish_catalog);
                     let elapsed=started.elapsed();
                     material_budget.finish(elapsed);
                     traffic::firebird("materials",elapsed,result.is_ok());
@@ -996,6 +1031,13 @@ fn run(c: Config) -> Result<(), String> {
                             materials_sync_failed=true;
                             eprintln!("MATERIAL_LOCAL_SYNC_FAILED {e}");
                         }
+                    }
+                    } // actual attempt
+                    }
+                    _=>{
+                        firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
+                        continue
+                    }
                     }
                 }
                 local.set_poll_interval(polling.production_seconds());
@@ -1013,7 +1055,7 @@ fn run(c: Config) -> Result<(), String> {
                 TEL_MODE.store(if cooling{5}else{2},Ordering::Relaxed);
                 local.set_poll_interval(standby_cfg_sec);
                 TEL_POLL_SECONDS.store(standby_cfg_sec,Ordering::Relaxed);
-                firebird_conn=None;
+                firebird_conn.release();
                 previous_hash.clear();
                 clear_cloud_job(&cloud_jobs);
                 schedule_uploads.set_epoch(0);
@@ -1030,7 +1072,7 @@ fn run(c: Config) -> Result<(), String> {
                 // Keep the lease election cadence independent of mirror downloads.
                 next_wait=lease_wait_seconds().min(next_data_wait);
             }
-            Err(e) => { set_health_epoch(0);production_ready=false;ready_epoch=0;local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn=None; previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_uploads.set_epoch(0); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
+            Err(e) => { set_health_epoch(0);production_ready=false;ready_epoch=0;local.set_mode("OFFLINE"); TEL_MODE.store(4,Ordering::Relaxed); firebird_conn.release(); previous_hash.clear(); clear_cloud_job(&cloud_jobs); schedule_uploads.set_epoch(0); schedule_polled_at=None; last_data_poll=None; last_mirror=None; last_mirror_schedule=None; next_wait=next_wait.min(5); eprintln!("{e}"); }
         }
         local.schedule_next_poll(Some(next_data_wait));
         thread::sleep(Duration::from_secs(next_wait));

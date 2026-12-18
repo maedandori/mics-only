@@ -152,7 +152,11 @@ mod windows {
         child.wait().map_err(err)?;Ok(())
     }
     fn health()->Option<Value>{
-        ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).build().get("http://127.0.0.1:8787/api/status").call().ok()?.into_json().ok()
+        #[cfg(feature = "launcher-ci-loopback")]
+        let status_url = "http://127.0.0.1:48787/api/status";
+        #[cfg(not(feature = "launcher-ci-loopback"))]
+        let status_url = "http://127.0.0.1:8787/api/status";
+        ureq::AgentBuilder::new().timeout(Duration::from_secs(2)).build().get(status_url).call().ok()?.into_json().ok()
     }
     fn matching(v:&Value,child:&Child,slot:&Slot)->bool{
         v["ok"]==true&&v["pid"].as_u64()==Some(child.id() as u64)&&v["version"].as_str()==Some(slot.version.as_str())
