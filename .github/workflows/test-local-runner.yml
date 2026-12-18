@@ -2,6 +2,8 @@ name: Test Local Build Runner
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ci/opt36-42-runner-canary]
 
 permissions:
   contents: read
