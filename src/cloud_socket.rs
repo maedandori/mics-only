@@ -8,7 +8,7 @@ type Socket=WebSocket<MaybeTlsStream<TcpStream>>;
 struct Channel{
  endpoint:String,agent_id:String,coordinator:String,sync:String,
  socket:Option<Socket>,next_connect:Instant,backoff:u64,next_id:u64,
- last_activity:Instant,connected_since:Option<Instant>,
+ last_activity:Instant,connected_since:Option<Instant>,ever_connected:bool,
 }
 const KEEPALIVE:Duration=Duration::from_secs(20);
 const INITIAL_BACKOFF:u64=5;
@@ -34,7 +34,7 @@ pub fn configure(c:&super::Config,coordinator:&str,sync:&str){
  if u.set_scheme("wss").is_err(){return}
  let (tx,rx)=mpsc::channel();
  let now=Instant::now();
- let channel=Channel{endpoint:u.to_string(),agent_id:c.agent_id.clone(),coordinator:coordinator.to_owned(),sync:sync.to_owned(),socket:None,next_connect:now,backoff:INITIAL_BACKOFF,next_id:0,last_activity:now,connected_since:None};
+ let channel=Channel{endpoint:u.to_string(),agent_id:c.agent_id.clone(),coordinator:coordinator.to_owned(),sync:sync.to_owned(),socket:None,next_connect:now,backoff:INITIAL_BACKOFF,next_id:0,last_activity:now,connected_since:None,ever_connected:false};
  // Exactly one socket owner; no concurrent reads, ACK theft, or lease-token rotation.
  if CHANNEL.set(tx).is_ok(){thread::spawn(move||channel.serve(rx));}
 }
@@ -61,9 +61,9 @@ impl Channel{
   traffic::record("socket","ws_handshake",1);
   let result=tungstenite::client_tls_with_config(request,tcp,None,None);
   match &result{
-   Ok(_)=>{traffic::record("socket","worker_http_response",1);traffic::record("socket","ws_connected",1);},
-   Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(_)))=>{traffic::record("socket","worker_http_response",1);traffic::record("socket","http_error",1);traffic::record("socket","ws_error",1);},
-   Err(_)=>{traffic::record("socket","ws_error",1);}
+   Ok((_,response))=>{traffic::record("socket","worker_http_response",1);traffic::http_status("socket",response.status().as_u16());traffic::record("socket","ws_connected",1);},
+   Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)))=>{traffic::record("socket","worker_http_response",1);traffic::http_status("socket",response.status().as_u16());traffic::record("socket","http_error",1);traffic::record("socket","ws_error",1);traffic::record("socket","ws_upgrade_http_error",1);},
+   Err(_)=>{traffic::record("socket","ws_error",1);traffic::record("socket","ws_upgrade_transport_error",1);}
   }
   result.map(|(ws,_)|ws).map_err(|_|"Socket handshake unavailable".into())
  }
@@ -119,7 +119,14 @@ impl Channel{
  fn exchange(&mut self,op:&str,body:&Value,lease:Option<&super::Lease>)->Option<Result<Value,String>>{
   if self.socket.is_none(){
    if Instant::now()<self.next_connect{return None}
-   match self.connect(){Ok(ws)=>{self.socket=Some(ws);self.connected_since=Some(Instant::now());self.last_activity=Instant::now();},Err(_)=>{self.failed("ws_connect_failed");return None}}
+   match self.connect(){
+    Ok(ws)=>{
+     traffic::record("socket",if self.ever_connected{"ws_reconnected"}else{"ws_first_connection"},1);
+     self.ever_connected=true;
+     self.socket=Some(ws);self.connected_since=Some(Instant::now());self.last_activity=Instant::now();
+    },
+    Err(_)=>{self.failed("ws_connect_failed");return None}
+   }
   }
   self.next_id=self.next_id.wrapping_add(1).max(1);
   let id=self.next_id;
@@ -141,6 +148,8 @@ impl Channel{
       let response:Value=serde_json::from_str(&text).map_err(|_|"Invalid socket response")?;
       if response["id"].as_u64()!=Some(id){return Err("Socket ACK ID mismatch".into())}
       let status=response["status"].as_u64().ok_or("Socket ACK status missing")?;
+      traffic::record(op,"ws_ack_received",1);
+      traffic::ack_status(op,status);
       if traffic::has_turso(op){traffic::receipt(op,&response["traffic"]);}
       return Ok((status,response["data"].clone()))
      },
