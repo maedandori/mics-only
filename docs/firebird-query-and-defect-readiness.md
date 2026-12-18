@@ -49,6 +49,19 @@ not a production measurement.
   statement latency and plans; keep the existing query if it regresses.
   No DDL or plan execution against production is included.
 
+## Local Firebird verification
+
+Upstream Firebird 3.0.12.33787, embedded against a newly created blank scratch
+database, no user tables, no external connections. In a read-only transaction,
+the exact existing predicates returned `0 / 0 / 0` in both versions. Each old
+statement used `RDB$RELATION_FIELDS INDEX (RDB$INDEX_4)`; the bundled statement
+retained these three index searches with `RDB$DATABASE NATURAL` over its single
+row. Substituting known present/absent system fields gave all eight matching
+presence combinations without creating or altering a user table. An additional
+synthetic SQLite catalog fixture checked duplicate positive counts and padded
+field names. This confirms catalog query syntax and parity on the isolated
+engines, not production schema, query plans or measured load.
+
 ## OPT-40 staged design: disabled until the source schema is confirmed
 
 Current realtime fields `qty_ng` and optional `qty_ng_shift` are total counters
