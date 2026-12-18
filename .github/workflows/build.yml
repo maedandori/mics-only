@@ -28,13 +28,19 @@ concurrency:
 jobs:
   pr_verify:
     if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, mics-verify]
     permissions:
       contents: read
     steps:
+      - name: Verify non-signing MICS test runner
+        shell: powershell
+        run: |
+          if ($env:RUNNER_NAME -ine 'HONSYA163') { throw 'Verification must use HONSYA163, not the signing service' }
       - uses: actions/checkout@v4
       - id: core
         uses: ./.github/actions/build-and-test-core
+        with:
+          use-installed-rust: "true"
       - name: Validate unsigned portable ZIP (local only)
         shell: powershell
         run: |
