@@ -2,6 +2,20 @@
 use serde_json::{json, Value};
 use std::{fs, io::{Read,Write},  net::{TcpListener,TcpStream}, path::{Path,PathBuf}, sync::{mpsc,Arc,Mutex,atomic::{AtomicU8,AtomicUsize,Ordering}}, thread, time::{Duration,Instant,SystemTime}};
 
+#[cfg(feature = "launcher-ci-loopback")]
+const LOCAL_PORT: &str = "48787";
+#[cfg(not(feature = "launcher-ci-loopback"))]
+const LOCAL_PORT: &str = "8787";
+
+fn local_host_allowed(host: &str) -> bool {
+    ["127.0.0.1:", "localhost:", "[::1]:"]
+        .iter().any(|prefix| host.strip_prefix(*prefix) == Some(LOCAL_PORT))
+}
+fn local_origin_allowed(origin: &str) -> bool {
+    ["http://127.0.0.1:", "http://localhost:"]
+        .iter().any(|prefix| origin.strip_prefix(*prefix) == Some(LOCAL_PORT))
+}
+
 static VUE_ASSETS_STATE: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_WEB_CLIENTS: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_SSE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
@@ -398,7 +412,7 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
         let (name,value)=line.split_once(':')?;
         if name.eq_ignore_ascii_case("Host"){Some(value.trim().to_ascii_lowercase())}else{None}
     }).unwrap_or_default();
-    if !matches!(host.as_str(),"127.0.0.1:8787"|"localhost:8787"|"[::1]:8787") {
+    if !local_host_allowed(&host) {
         reply(&mut stream,"403 Forbidden","text/plain",b"Localhost only","no-store");return
     }
 
@@ -436,7 +450,7 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
         // Reject cross-site EventSource requests, even when Host is localhost.
         let origin=req.lines().find_map(|l|l.split_once(':').and_then(|(k,v)|
             k.eq_ignore_ascii_case("Origin").then_some(v.trim().to_ascii_lowercase())));
-        if origin.as_ref().is_some_and(|v|v!="http://127.0.0.1:8787"&&v!="http://localhost:8787"){
+        if origin.as_ref().is_some_and(|v|!local_origin_allowed(v)){
             reply(&mut stream,"403 Forbidden","text/plain",b"Origin rejected","no-store");return
         }
         let _=stream.set_write_timeout(Some(Duration::from_secs(8)));
@@ -449,7 +463,7 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
         }
         let allowed=req.lines().find_map(|l|l.split_once(':').and_then(|(k,v)|
             k.eq_ignore_ascii_case("Origin").then_some(v.trim().to_ascii_lowercase())))
-            .is_none_or(|v|v=="http://127.0.0.1:8787"||v=="http://localhost:8787");
+            .is_none_or(|v|local_origin_allowed(&v));
         if !allowed{
             reply(&mut stream,"403 Forbidden","text/plain",b"Origin rejected","no-store");return
         }
@@ -688,7 +702,7 @@ fn serve(mut stream:TcpStream,state:&LocalState) {
             let v=snapshot();
             ("200 OK","application/json; charset=utf-8",serde_json::to_vec(&json!({
                 "ok":true,"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"mode":mode,"sampled_at":v.get("sampled_at"),"machine_count":v["machines"].as_array().map(|a|a.len()).unwrap_or(0),
-                "server":"127.0.0.1:8787",
+                "server":format!("127.0.0.1:{LOCAL_PORT}"),
                 "firebird_ok":match crate::TEL_FB_OK.load(Ordering::Relaxed){1=>json!(false),2=>json!(true),_=>Value::Null},
                 "drain_supported":true,
                 "sync_status":state.sync_status.lock().map(|s|s.clone()).unwrap_or("UNKNOWN".into()),
@@ -714,15 +728,15 @@ pub fn start(state:LocalState)->Result<(),String>{
     // Windows may retain the old listener while Stop-Process completes.
     // Retry for 20 seconds rather than exiting after only 3 seconds.
     for _ in 0..100 {
-        match TcpListener::bind("127.0.0.1:8787"){
+        match TcpListener::bind(format!("127.0.0.1:{LOCAL_PORT}")){
             Ok(l)=>{listener=Some(l);break},
             Err(_)=>thread::sleep(Duration::from_millis(200))
         }
     }
-    let listener=listener.ok_or("LOCAL_WEB_BIND_FAILED: port 8787 busy after 20 second restart retry")?;
+    let listener=listener.ok_or_else(||format!("LOCAL_WEB_BIND_FAILED: port {LOCAL_PORT} busy after 20 second restart retry"))?;
     start_local_json_watcher(state.clone());
     thread::spawn(move ||{
-        println!("LOCAL_WEB_READY http://127.0.0.1:8787");
+        println!("LOCAL_WEB_READY http://127.0.0.1:{LOCAL_PORT}");
         for client in listener.incoming(){
             match client{
                 Ok(stream)=>{

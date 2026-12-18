@@ -4,6 +4,10 @@ version = "0.2.94"
 edition = "2021"
 autobins = false
 
+[features]
+# Used only by the unsigned launcher integration test; never in release packaging.
+launcher-ci-loopback = []
+
 [dependencies]
 rsfbclient = { version = "=0.29.0", default-features = false, features = ["pure_rust"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,11 +1,26 @@
+param(
+  [Parameter(Mandatory=$true)][string]$BinDir
+)
 $ErrorActionPreference='Stop'
+$statusUrl='http://127.0.0.1:48787/api/status'
+# Never contact a pre-existing service. A collision is a failing test, not a skip.
+$probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,48787)
+try{$probe.Server.ExclusiveAddressUse=$true;$probe.Start()}finally{$probe.Stop()}
+function Read-TestCore {
+  $status=Invoke-RestMethod $statusUrl -TimeoutSec 2
+  $process=Get-Process -Id ([int]$status.pid) -ErrorAction SilentlyContinue
+  $a=Join-Path $root 'mics-core-a.exe'
+  $b=Join-Path $root 'mics-core-b.exe'
+  if(!$process -or ($process.Path -ine $a -and $process.Path -ine $b)){throw 'Status PID is not a Core from the test installation'}
+  $status
+}
 $root=Join-Path $env:TEMP ("mics-launcher-test-"+$PID)
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $launcher=$null
 try {
-  Copy-Item target/release/mics-only.exe $root
-  Copy-Item target/release/mics-core.exe (Join-Path $root 'mics-core-a.exe')
-  Copy-Item target/release/mics-core.exe (Join-Path $root 'mics-core-b.exe')
+  Copy-Item (Join-Path $BinDir 'mics-only.exe') $root
+  Copy-Item (Join-Path $BinDir 'mics-core.exe') (Join-Path $root 'mics-core-a.exe')
+  Copy-Item (Join-Path $BinDir 'mics-core.exe') (Join-Path $root 'mics-core-b.exe')
   $launcher=Start-Process (Join-Path $root 'mics-only.exe') -WorkingDirectory $root -PassThru
   # No INI: core must exit but supervisor must survive and retain its state.
   Start-Sleep -Seconds 8
@@ -29,7 +44,7 @@ interval_seconds=30
 '@ | Set-Content (Join-Path $root 'mics.ini') -Encoding ascii
   $core=$null
   for($i=0;$i -lt 35;$i++){
-    try{$core=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{}
+    try{$core=Read-TestCore}catch{}
     if($core -and $core.ok -and $core.mode -eq 'MIRROR_ONLY'){break}
     Start-Sleep -Seconds 2
   }
@@ -41,7 +56,7 @@ interval_seconds=30
   Set-Content -LiteralPath $request -Value 'auto' -Encoding ascii
   for($i=0;$i -lt 20 -and (Test-Path -LiteralPath $request);$i++){Start-Sleep -Milliseconds 250}
   if(Test-Path -LiteralPath $request){throw 'Invalid update marker was not consumed'}
-  $h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2
+  $h=Read-TestCore
   if($h.pid -ne $oldCoreId){throw 'Invalid update request interrupted live Core'}
   if((Get-Content (Join-Path $root 'data/launcher.log') -Raw) -match 'CORE_STAGED|CORE_DOWNLOAD_FAILED|CORE_NO_UPDATE'){throw 'Invalid marker initiated download'}
 
@@ -69,12 +84,12 @@ interval_seconds=30
     # A wrong permit must not release the candidate or disrupt the live Core.
     [IO.File]::WriteAllText($gateGo,'0')
     Start-Sleep -Seconds 2
-    $h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2
+    $h=Read-TestCore
     if($parked.HasExited -or $h.pid -ne $oldCoreId -or $h.mode -ne 'MIRROR_ONLY'){throw 'Parked candidate disrupted the active Core'}
     # Simulate a denied/aborted candidate: the live Core must stay online.
     $parked.Kill()
     if(!$parked.WaitForExit(5000)){throw 'Candidate did not terminate'}
-    $h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2
+    $h=Read-TestCore
     if($h.pid -ne $oldCoreId){throw 'Candidate failure changed the active Core'}
   }finally{
     if($parked -and !$parked.HasExited){$parked.Kill();$parked.WaitForExit()}
@@ -87,7 +102,7 @@ interval_seconds=30
   Set-Content (Join-Path $root 'data/core-drain.request') -Value "$oldCoreId" -Encoding ascii
   $restarted=$null
   for($i=0;$i -lt 40;$i++){
-    try{$candidate=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{$candidate=$null}
+    try{$candidate=Read-TestCore}catch{$candidate=$null}
     if($candidate -and $candidate.pid -ne $oldCoreId -and $candidate.mode -eq 'MIRROR_ONLY'){$restarted=$candidate;break}
     Start-Sleep -Seconds 2
   }
@@ -112,7 +127,7 @@ interval_seconds=30
   $launcher=Start-Process (Join-Path $root 'mics-only.exe') -WorkingDirectory $root -PassThru
   $core=$null
   for($i=0;$i -lt 35;$i++){
-    try{$h=Invoke-RestMethod 'http://127.0.0.1:8787/api/status' -TimeoutSec 2}catch{$h=$null}
+    try{$h=Read-TestCore}catch{$h=$null}
     if($h -and $h.ok -and $h.mode -eq 'MIRROR_ONLY' -and $h.pid -ne $coreId){$core=$h;break}
     Start-Sleep -Seconds 2
   }
@@ -126,6 +141,15 @@ interval_seconds=30
   }
   if(Get-Process -Id $coreId -ErrorAction SilentlyContinue){throw 'Core survived forced launcher termination'}
   Write-Host 'Launcher recovery, PID-scoped cooperative shutdown and child lifetime verified'
+}catch{
+  $log=Join-Path $root 'data/launcher.log'
+  if(Test-Path -LiteralPath $log){
+    # Only enumerate known lifecycle markers; do not print arbitrary log content.
+    Get-Content -LiteralPath $log -Tail 30 | ForEach-Object {
+      if($_ -match '\b(CORE_EXIT|CORE_START|CORE_LAUNCH_FAILED|CORE_RESTART|CORE_DRAIN_TIMEOUT_KEEP_CURRENT)\b'){Write-Host "Launcher marker: $($Matches[1])"}
+    }
+  }
+  throw
 }finally{
   if($launcher -and !$launcher.HasExited){Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue}
   Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
