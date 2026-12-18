@@ -158,6 +158,9 @@ runs:
     - name: Verify bottom update menu and explicit unblock control
       shell: powershell
       run: node scripts/test-settings-update-menu.mjs
+    - name: Test Firebird diagnostics renderer
+      shell: powershell
+      run: node --test scripts/test-firebird-traffic-ui.mjs
     - name: Test and build Japanese Tauri Settings
       shell: powershell
       run: |

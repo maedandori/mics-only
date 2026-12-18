@@ -13,3 +13,11 @@ Base `c2c68d2a57bba05bae5c688abdf3dbea210fc0c4`. Rust remains the only implement
 ## Windows CI gate (OPT-42)
 
 The original Windows verification routes to `windows-latest`; the original Web PR job uses generic Windows/X64 labels, which can select the signing runner. Verification is pinned instead to dedicated `mics-verify` on **HONSYA163**, with a runner-name guard before checkout. No label should be assigned to HONSYA163-SIGNING. Keep the signed manual release job unchanged. Do not open the combined PR or invoke checks until the dedicated non-signing runner is verified. Local no-credentials tests are not CI. The final Windows workflow must preserve old settings, Core A/B, no-artifact ZIP checks and Web locally. Review, merge, release and deployment are separate decisions.
+
+## Staged results (not production measurements)
+
+- Non-signing HONSYA163 `mics-verify` canary 50324291022 passed, Rust/Cargo 1.100.1 and Node available; no EXE built by canary.
+- Linux Rust 1.100.1 core component: 54 unit tests pass. Six reads of a changing table in a disposable Firebird 3.0.12 fixture opened 6 attachments in Fresh mode and 1 in Persistent. Fixture mean 92.652→13.579 ms; this is not factory latency. Changes were observed in sequence, transaction IDs advanced, and the fixture observed zero idle reader transactions. Remaining caveat: pure-Rust driver does not expose a socket deadline; no overlap/fake cancellation. Fresh remains default.
+- Cold realtime schema + data: 4→2 SQL statements by batching the three identical catalog probes. Warm realtime remains one data SELECT. Isolated Firebird 3.0.12 catalog plan retained three same index accesses plus a singleton catalog row; eight optional field variants passed. Do not infer factory rows/CPU/time savings.
+- OPT-40 future defect reconciliation only; no new live queries without the verified defect schema/keys. OPT-41 uses bounded, asynchronously buffered local Firebird telemetry and existing Settings refresh; no second poll or raw SQL/error/credential log.
+- Full combined Windows verification, real factory data/long soak, release and production approval still pending. No Agent install or update is authorized.
