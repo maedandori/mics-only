@@ -57,7 +57,7 @@ test('Web CI validates Web and Windows-workflow PRs; only version bump publishes
 
 test('Local Web uses HONSYA163 Windows self-hosted runner with no GitHub-hosted minutes',()=>{
  const jobs=[...web.matchAll(/^    runs-on: (.+)$/gm)].map(m=>m[1]);
- assert.deepEqual(jobs,['[self-hosted, Windows, X64]','[self-hosted, Windows, X64]']);
+ assert.deepEqual(jobs,['[self-hosted, Windows, X64, mics-verify]','[self-hosted, Windows, X64]']);
  assert.match(web,/shell: powershell/);
  assert.match(web,/npx\.cmd playwright install chromium/);
  assert.doesNotMatch(web,/Compress-Archive/);
@@ -91,4 +91,16 @@ test('PR validates the local web package without write permissions or publicatio
  assert.match(packer,/WEB_ZIP_UPDATER_COMPATIBLE/);
  assert.match(packer,/Get-FileHash/);
  assert.doesNotMatch(pr,/contents: write|action-gh-release|secrets\./);
+});
+
+test('PR verification is pinned to the non-signing Windows runner and checked before checkout',()=>{
+ for(const workflow of [windows,web]){
+  const verify=workflow.split('  pr_verify:\n')[1].split(/^  [a-z_]+:\s*$/m)[0];
+  assert.match(verify,/runs-on: \[self-hosted, Windows, X64, mics-verify\]/);
+  assert.doesNotMatch(verify,/windows-latest|mics-signing|contents: write/);
+  const guard=verify.indexOf("$env:RUNNER_NAME -ine 'HONSYA163'");
+  const checkout=verify.indexOf('actions/checkout@v4');
+  assert.ok(guard>=0&&checkout>guard);
+ }
+ assert.match(windows,/github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main'[\s\S]*?runs-on: \[self-hosted, Windows, X64, mics-signing\][\s\S]*?environment: signed-release/);
 });

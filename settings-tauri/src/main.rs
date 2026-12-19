@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[path="../../src/credentials.rs"] mod credentials;
 #[path="../../src/traffic.rs"] mod traffic;
+#[path="../../src/firebird_telemetry.rs"] mod firebird_telemetry;
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,env,fs,path::{Path,PathBuf},process::{Command,Stdio},os::windows::process::CommandExt,sync::{Mutex,Arc},time::Duration};
@@ -172,7 +173,7 @@ fn close_after_update(app:tauri::AppHandle,tracker:tauri::State<'_,Tracker>)->Re
 #[tauri::command]
 fn save_traffic_csv(csv:String,detailed:Option<bool>)->Result<String,String>{if csv.len()>1_000_000{return Err("CSVが大きすぎます。".into())}let dir=root()?.join("data");fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let path=dir.join(if detailed==Some(true){"traffic-diagnostics.csv"}else{"traffic-export.csv"});fs::write(&path,format!("\u{feff}{csv}")).map_err(|e|e.to_string())?;Ok(path.display().to_string())}
 #[tauri::command]
-async fn traffic_stats(days:u64)->Result<Value,String>{tauri::async_runtime::spawn_blocking(move||traffic::snapshot(days)).await.map_err(|_|"通信統計を読み込めません。".into())}
+async fn traffic_stats(days:u64)->Result<Value,String>{tauri::async_runtime::spawn_blocking(move||{let mut out=traffic::snapshot(days);out["firebird"]=firebird_telemetry::snapshot(days);out}).await.map_err(|_|"通信統計を読み込めません。".into())}
 #[tauri::command]
 fn component_update(component:String)->Result<String,String>{
  if !["all","launcher","settings","web","unblock"].contains(&component.as_str()){return Err("不明な更新対象です。".into())}
@@ -234,9 +235,9 @@ fn main(){
 mod tests{
  use super::*;
  #[test]fn ini_preserves_config_and_other_sections(){
-  let raw="[mics]\nenabled=0\nagent_id=abc\nunknown=保留\nport=3050\n[other]\nvalue=42\n";
+  let raw="[mics]\nenabled=0\nagent_id=abc\nunknown=保留\nfirebird_connection_mode=persistent\nport=3050\n[other]\nvalue=42\n";
   let mut f=form_from(raw,true);f.display_name="第一工場".into();f.password="not-written".into();
-  let out=merge_ini(raw,&f);assert!(out.contains("unknown=保留"));assert!(out.contains("[other]\nvalue=42"));assert!(!out.contains("not-written"));assert_eq!(parse_ini(&out)["display_name"],"第一工場");assert!(validate(&f).is_ok());
+  let out=merge_ini(raw,&f);assert!(out.contains("unknown=保留"));assert!(out.contains("firebird_connection_mode=persistent"));assert!(out.contains("[other]\nvalue=42"));assert!(!out.contains("not-written"));assert_eq!(parse_ini(&out)["display_name"],"第一工場");assert!(validate(&f).is_ok());
  }
  #[test]fn validate_and_keep_empty_secret_fields(){
   let mut f=form_from("",false);assert!(f.password.is_empty());assert!(f.sync_token.is_empty());assert!(f.coordinator_token.is_empty());f.port="0".into();assert!(validate(&f).is_err());f.port="3050".into();f.enabled=true;assert!(validate(&f).is_err());

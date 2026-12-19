@@ -22,13 +22,17 @@ concurrency:
 jobs:
   pr_verify:
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: [self-hosted, Windows, X64, mics-verify]
     defaults:
       run:
         shell: powershell
     permissions:
       contents: read
     steps:
+      - name: Verify non-signing MICS test runner
+        shell: powershell
+        run: |
+          if ($env:RUNNER_NAME -ine 'HONSYA163') { throw 'Verification must use HONSYA163, not the signing service' }
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
