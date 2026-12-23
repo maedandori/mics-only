@@ -7,7 +7,7 @@ use std::{collections::hash_map::RandomState, fmt, hash::{BuildHasher,Hasher}, s
 pub(crate) use crate::firebird_telemetry::{Event,Mode,Role,TransactionOutcome};
 impl Mode {
     pub(crate) fn from_ini(raw: &str) -> Self {
-        if raw.is_empty() || raw.eq_ignore_ascii_case("persistent") { Self::Persistent } else { Self::Fresh }
+        if raw.eq_ignore_ascii_case("persistent") { Self::Persistent } else { Self::Fresh }
     }
 }
 static OBSERVER: OnceLock<fn(&[Event])> = OnceLock::new();
@@ -296,8 +296,8 @@ mod tests {
     impl Drop for Fake { fn drop(&mut self) { self.0.set(self.0.get()+1); } }
 
     #[test]
-    fn ini_defaults_to_persistent_with_explicit_fresh_fallback() {
-        assert!(matches!(Mode::from_ini(""),Mode::Persistent));
+    fn ini_defaults_to_fresh_with_explicit_persistent_opt_in() {
+        assert!(matches!(Mode::from_ini(""),Mode::Fresh));
         assert!(matches!(Mode::from_ini("fresh"),Mode::Fresh));
         assert!(matches!(Mode::from_ini("typo"),Mode::Fresh));
         assert!(matches!(Mode::from_ini("Persistent"),Mode::Persistent));

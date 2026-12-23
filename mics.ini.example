@@ -7,5 +7,6 @@ database=D:\MICS\DATA.FDB
 user=READONLY
 coordinator_url=https://YOUR-WORKER.workers.dev/api/mics-failover
 interval_seconds=30
-; Persistent when absent; choose explicit fresh for rollback during controlled validation.
-firebird_connection_mode=persistent
+; Pilot only: set persistent explicitly on one approved machine; restart Core.
+; Missing/unrecognized mode or fresh uses one attachment per poll.
+firebird_connection_mode=fresh
