@@ -28,3 +28,7 @@ At any stale/missing data, unexpected transaction/lease behavior, excessive erro
 2. Explicit approval to merge and publish a signed candidate.
 3. Explicit selection/approval of pilot agent and maintenance window.
 4. 24-hour representative pilot evidence and separate approval for wider rollout.
+
+## Local signed build version guard
+
+The version preflight validates the four package manifests and derives the web archive directory from the checked Core version. The read-only `-ValidateOnly` mode needs no version argument. If an authorized operator uses the separate local signing script (not the protected GitHub release workflow), they must explicitly specify the reviewed version, e.g. `./scripts/build-signed-local.ps1 -ExpectedVersion 0.2.95`. The existing clean-checkout and Authenticode checks remain in force. Do not execute actual local signing for an unpublished candidate without approval.
