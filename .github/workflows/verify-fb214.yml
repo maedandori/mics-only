@@ -23,6 +23,8 @@ jobs:
           git diff --exit-code b3a1a172133c5738c79eff209544cb86f46ab2e2 HEAD -- Cargo.toml src local-vue build.rs
           rustup toolchain install nightly-2026-12-22 --profile minimal
           (cd local-vue && node scripts/prepare-original.mjs)
+          # Append only the isolated test module after verifying production source parity.
+          cat .github/verify/fb214-real-tests.rs >> src/firebird_link.rs
           cargo +nightly-2026-12-22 test --bin mics-core --no-run --message-format=json > "${RUNNER_TEMP}/mics-build.json"
           python3 - <<'PY'
           import os, json, shutil
@@ -62,6 +64,7 @@ jobs:
           set -euo pipefail
           /opt/firebird/bin/fbserver -a > /tmp/fbserver.log 2>&1 &
           server=$!
+          export MICS_OPT214_DISPOSABLE=network-disabled-container MICS_OPT214_SERVER_PID="$server"
           trap 'kill "$server" 2>/dev/null || true; cat /tmp/fbserver.log' EXIT
           ready=0
           for i in $(seq 1 30); do
@@ -82,4 +85,9 @@ jobs:
           grep -F '1 passed; 0 failed' /tmp/test.log
           grep -F 'mode=fresh opens=6 polls=6' /tmp/test.log
           grep -F 'mode=persistent opens=1 polls=6' /tmp/test.log
+          timeout 180s /mics-test --ignored --exact firebird_link::fb214_isolated_tests::real_360_reads --nocapture | tee /tmp/360.log
+          grep -F 'real_360 mode=fresh opens=360' /tmp/360.log
+          grep -F 'real_360 mode=persistent opens=1' /tmp/360.log
+          timeout 180s /mics-test --ignored --exact firebird_link::fb214_isolated_tests::real_restart_and_reconnect --nocapture | tee /tmp/restart.log
+          grep -F 'real_restart recovered_fresh_value=701 attachment_attempts=3 idle=0' /tmp/restart.log
           TEST
