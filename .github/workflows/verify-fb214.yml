@@ -1,0 +1,84 @@
+name: Isolated Firebird 2.1.4 verification (PR 53)
+on:
+  push:
+    branches: [verify/fb53-isolated-live]
+permissions:
+  contents: read
+concurrency:
+  group: isolated-fb53
+  cancel-in-progress: true
+jobs:
+  firebird-214:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact PR 53 product code and build test binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code b3a1a172133c5738c79eff209544cb86f46ab2e2 HEAD -- Cargo.toml src local-vue build.rs
+          rustup toolchain install nightly-2026-12-22 --profile minimal
+          (cd local-vue && node scripts/prepare-original.mjs)
+          cargo +nightly-2026-12-22 test --bin mics-core --no-run --message-format=json > "${RUNNER_TEMP}/mics-build.json"
+          python3 - <<'PY'
+          import os, json, shutil
+          p = os.environ['RUNNER_TEMP']
+          with open(p + '/mics-build.json') as f:
+              executables = [x['executable'] for line in f if (x := json.loads(line)).get('reason') == 'compiler-artifact' and x.get('target',{}).get('name') == 'mics-core' and x.get('profile',{}).get('test') and x.get('executable')]
+          assert len(executables) == 1, executables
+          shutil.copy2(executables[0], p + '/mics-test')
+          PY
+      - name: Build disposable legacy server image from verified official archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/fb214"
+          cd "${RUNNER_TEMP}/fb214"
+          curl -fL --retry 3 --max-time 180 'https://downloads.sourceforge.net/project/firebird/firebird-linux-amd64/2.1.4-Release/FirebirdSS-2.1.4.18393-0.amd64.tar.gz' -o fb214.tar.gz
+          echo 'b02821e1cf743ff3878a25afb87dd76685bce6a20fa37ac81ddbc8b88c1b64fd  fb214.tar.gz' | sha256sum -c -
+          cat > Dockerfile <<'DOCKER'
+          FROM ubuntu:22.04
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libncurses5 libtinfo5 libstdc++5 libstdc++6 libcrypt1 ca-certificates && rm -rf /var/lib/apt/lists/*
+          COPY fb214.tar.gz /tmp/fb214.tar.gz
+          RUN mkdir /tmp/fb214 && tar -xzf /tmp/fb214.tar.gz -C /tmp/fb214 && archive="$(find /tmp/fb214 -type f -name buildroot.tar.gz -print -quit)" && test -n "$archive" && tar -xzf "$archive" -C / --no-same-owner && test -x /opt/firebird/bin/fbserver && test -f /opt/firebird/security2.fdb && rm -rf /tmp/fb214 /tmp/fb214.tar.gz
+          ENV FIREBIRD=/opt/firebird LD_LIBRARY_PATH=/opt/firebird/lib
+          RUN useradd -r -m firebird && mkdir -p /tmp/m36/fixture && chown -R firebird:firebird /opt/firebird /tmp/m36 && printf '\nRemoteBindAddress = 127.0.0.1\nRemoteServicePort = 31366\n' >> /opt/firebird/firebird.conf && ldd /opt/firebird/bin/fbserver && ! ldd /opt/firebird/bin/fbserver | grep 'not found'
+          USER firebird
+          DOCKER
+          docker build -t mics-fb214-fixture .
+      - name: Real read lifecycle in network-disabled container
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No production config, credentials, network, ports or writable host bind.
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,src=${RUNNER_TEMP}/mics-test,dst=/mics-test,readonly" \
+            -e MICS_OPT36_DISPOSABLE=/tmp/m36/fixture/opt36-test.fdb \
+            mics-fb214-fixture bash -se <<'TEST'
+          set -euo pipefail
+          /opt/firebird/bin/fbserver -a > /tmp/fbserver.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; cat /tmp/fbserver.log' EXIT
+          ready=0
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/31366) 2>/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          /opt/firebird/bin/gsec -database localhost/31366:/opt/firebird/security2.fdb -user SYSDBA -password masterkey -modify SYSDBA -pw synthetic_test_only
+          /opt/firebird/bin/isql -bail -q <<'SQL'
+          CREATE DATABASE 'localhost/31366:/tmp/m36/fixture/opt36-test.fdb' USER 'SYSDBA' PASSWORD 'synthetic_test_only';
+          CREATE TABLE OPT36_PROBE (ID INTEGER NOT NULL PRIMARY KEY, VALUE_N BIGINT);
+          INSERT INTO OPT36_PROBE VALUES (1, 0);
+          COMMIT;
+          SELECT RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') FROM RDB$DATABASE;
+          QUIT;
+          SQL
+          timeout 180s /mics-test --ignored --exact firebird_link::tests::loopback_transaction_lifecycle --nocapture | tee /tmp/test.log
+          grep -F '1 passed; 0 failed' /tmp/test.log
+          grep -F 'mode=fresh opens=6 polls=6' /tmp/test.log
+          grep -F 'mode=persistent opens=1 polls=6' /tmp/test.log
+          TEST
