@@ -1,0 +1,57 @@
+name: Verify unpublished Firebird 2.1.4 pilot (Windows)
+on:
+  push:
+    branches: [verify/fb53-pilot-windows]
+permissions:
+  contents: read
+concurrency:
+  group: fb53-pilot-windows
+  cancel-in-progress: true
+jobs:
+  pr_verify:
+    runs-on: [self-hosted, Windows, X64, mics-verify]
+    permissions:
+      contents: read
+    steps:
+      - name: Verify non-signing MICS test runner
+        shell: powershell
+        run: |
+          if ($env:RUNNER_NAME -ine 'HONSYA163') { throw 'Verification must use HONSYA163, not the signing service' }
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact pilot candidate source
+        shell: powershell
+        run: |
+          $candidate = 'fac9f848e6d6c078398690e21633804d4fcf5534'
+          git diff --exit-code $candidate HEAD -- . ':(exclude).github/workflows/verify-fb53-pilot.yml'
+          if ($LASTEXITCODE -ne 0) { throw 'Pilot source has changed' }
+          $changes = @(git diff --name-only $candidate HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/verify-fb53-pilot.yml') { throw 'Unexpected verification-only branch contents' }
+      - id: core
+        uses: ./.github/actions/build-and-test-core
+        with:
+          use-installed-rust: "true"
+      - name: Validate unsigned portable ZIP (local only)
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path release-package | Out-Null
+          Copy-Item target/release/mics-only.exe release-package/
+          Copy-Item target/release/mics-core.exe release-package/mics-core-a.exe
+          Copy-Item target/release/mics-core.exe release-package/mics-core-b.exe
+          Copy-Item settings-tauri/target/release/mics-only-settings.exe release-package/
+          Copy-Item mics.ini.example release-package/
+          Copy-Item README.md release-package/
+          Copy-Item www -Destination release-package/www -Recurse
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $v = '${{ steps.core.outputs.version }}'
+          @{launcher_version='1.0.9';settings_version=$v;core_version=$v} | ConvertTo-Json -Compress | Set-Content release-package/component-manifest.json -Encoding utf8
+          Compress-Archive -Path release-package/* -DestinationPath dist/MICS-Only-Launcher-Windows.zip -Force
+          New-Item -ItemType Directory -Force -Path core-package/www | Out-Null
+          Copy-Item target/release/mics-core.exe core-package/
+          Copy-Item "www/vue-v${{ steps.core.outputs.version }}" core-package/www/ -Recurse
+          Compress-Archive -Path core-package/* -DestinationPath dist/MICS-Core-Windows.zip -Force
+          if (!(Test-Path release-package/mics-core-a.exe) -or !(Test-Path release-package/mics-core-b.exe)) { throw 'Missing initial Core A/B' }
+          if ((Get-FileHash release-package/mics-core-a.exe -Algorithm SHA256).Hash -ne (Get-FileHash release-package/mics-core-b.exe -Algorithm SHA256).Hash) { throw 'Initial Core A/B differ' }
+          if (!(Test-Path core-package/mics-core.exe)) { throw 'Missing standalone Core' }
