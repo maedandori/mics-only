@@ -123,4 +123,54 @@ mod fb214_isolated_tests {
         let _ = server.wait();
         println!("real_restart recovered_fresh_value=701 attachment_attempts=3 idle=0 elapsed_ms={}", recovery.as_millis());
     }
+
+    fn rss_kib(pid: &str) -> u64 {
+        std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap()
+            .lines().find(|line| line.starts_with("VmRSS:")).unwrap()
+            .split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+    #[test]
+    #[ignore = "isolated Firebird 2.1.4 only; 360 reads at real ten-second intervals"]
+    fn real_10s_soak() {
+        guard();
+        let server_pid = std::env::var("MICS_OPT214_SERVER_PID").unwrap();
+        assert_eq!(std::fs::read_link(format!("/proc/{server_pid}/exe")).unwrap(),
+                   std::path::PathBuf::from("/opt/firebird/bin/fbserver"));
+        let mut writer = attach().unwrap();
+        let mut link = Link::new(Mode::Persistent);
+        let mut opens = 0;
+        let mut attachment_id = None;
+        let mut tx_ids = BTreeSet::new();
+        let mut micros = Vec::new();
+        let start = Instant::now();
+        for n in 0..360i64 {
+            let due = start + Duration::from_secs(n as u64 * 10);
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+            assert!(Instant::now().saturating_duration_since(due) < Duration::from_secs(5),
+                    "fixture missed planned poll cadence");
+            write_value(&mut writer, n);
+            let started = Instant::now();
+            let (value, attachment, tx_id) = link.run(1, || true, Instant::now, || {
+                opens += 1;
+                attach()
+            }, sample).unwrap();
+            micros.push(started.elapsed().as_micros());
+            assert_eq!(value, n, "stale committed value");
+            assert_eq!(attachment, *attachment_id.get_or_insert(attachment));
+            assert!(tx_ids.insert(tx_id), "reused transaction ID");
+            assert_idle(&mut writer, attachment);
+            if n == 0 || (n + 1) % 60 == 0 {
+                println!("soak progress={}/360 elapsed_s={} opens={} idle=0 client_rss_kib={} server_rss_kib={}",
+                    n + 1, start.elapsed().as_secs(), opens, rss_kib("self"), rss_kib(&server_pid));
+            }
+        }
+        assert_eq!(opens, 1);
+        assert_eq!(tx_ids.len(), 360);
+        assert!(start.elapsed() >= Duration::from_secs(3590));
+        link.release();
+        micros.sort_unstable();
+        let mean = micros.iter().sum::<u128>() as f64 / 360.0 / 1000.0;
+        println!("real_10s_soak polls=360 opens=1 transactions=360 idle=0 elapsed_s={} mean_ms={mean:.3} p95_ms={:.3} p99_ms={:.3}",
+            start.elapsed().as_secs(), micros[341] as f64 / 1000.0, micros[356] as f64 / 1000.0);
+    }
 }

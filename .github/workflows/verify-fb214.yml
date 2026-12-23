@@ -10,7 +10,7 @@ concurrency:
 jobs:
   firebird-214:
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,6 +88,8 @@ jobs:
           timeout 180s /mics-test --ignored --exact firebird_link::fb214_isolated_tests::real_360_reads --nocapture | tee /tmp/360.log
           grep -F 'real_360 mode=fresh opens=360' /tmp/360.log
           grep -F 'real_360 mode=persistent opens=1' /tmp/360.log
+          timeout 3900s /mics-test --ignored --exact firebird_link::fb214_isolated_tests::real_10s_soak --nocapture | tee /tmp/soak.log
+          grep -F 'real_10s_soak polls=360 opens=1 transactions=360 idle=0' /tmp/soak.log
           timeout 180s /mics-test --ignored --exact firebird_link::fb214_isolated_tests::real_restart_and_reconnect --nocapture | tee /tmp/restart.log
           grep -F 'real_restart recovered_fresh_value=701 attachment_attempts=3 idle=0' /tmp/restart.log
           TEST
