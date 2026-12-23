@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify exact PR 53 product code and build test binary
         shell: bash
         run: |
@@ -54,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           # No production config, credentials, network, ports or writable host bind.
-          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
             --mount "type=bind,src=${RUNNER_TEMP}/mics-test,dst=/mics-test,readonly" \
             -e MICS_OPT36_DISPOSABLE=/tmp/m36/fixture/opt36-test.fdb \
             mics-fb214-fixture bash -se <<'TEST'
