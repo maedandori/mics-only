@@ -13,15 +13,15 @@ fn output_path()->Result<PathBuf,String>{
 }
 // Read-only Firebird connection. Never alter MICS database.
 // Reconcile once per day; rewrite local CSV only when data changed.
-pub fn read_catalog(db:&mut impl Queryable)->Result<CatalogRows,String>{
+pub fn read_catalog(db:&mut impl Queryable)->Result<CatalogRows,super::firebird_link::ReadProblem>{
  let sql="SELECT TRIM(CAST(P.ENTRYNO AS VARCHAR(24))), COALESCE(TRIM(CAST(P.PARTSNO AS VARCHAR(80))),''), COALESCE(TRIM(CAST(R1.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R2.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R3.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R4.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R5.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(R6.PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(P.MIXRATIO1 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO2 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO3 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO4 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO5 AS VARCHAR(40))), '') || '|' || COALESCE(TRIM(CAST(P.MIXRATIO6 AS VARCHAR(40))), ''), COALESCE(TRIM(CAST(P.WEIGHT AS VARCHAR(40))), ''), COALESCE(TRIM(CAST(R1.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R2.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R3.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R4.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R5.ENTRYNO AS VARCHAR(24))), '') || '|' || COALESCE(TRIM(CAST(R6.ENTRYNO AS VARCHAR(24))), '') FROM PARTS P LEFT JOIN RESIN R1 ON P.MATERIAL1=R1.ENTRYNO AND R1.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R2 ON P.MATERIAL2=R2.ENTRYNO AND R2.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R3 ON P.MATERIAL3=R3.ENTRYNO AND R3.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R4 ON P.MATERIAL4=R4.ENTRYNO AND R4.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R5 ON P.MATERIAL5=R5.ENTRYNO AND R5.PARTSNAME NOT CONTAINING '廃番' LEFT JOIN RESIN R6 ON P.MATERIAL6=R6.ENTRYNO AND R6.PARTSNAME NOT CONTAINING '廃番' WHERE COALESCE(P.DELETEFLG,0)=0 ORDER BY P.ENTRYNO";
- let rows:Vec<PartRow>=super::firebird_link::query(db,sql,()).map_err(|e|format!("MATERIAL_QUERY_FAILED {e}"))?;
+ let rows:Vec<PartRow>=super::firebird_link::query(db,sql,()).map_err(|e|super::firebird_link::ReadProblem::with_context(e,"MATERIAL_QUERY_FAILED"))?;
  if rows.is_empty(){return Err("MATERIAL_EMPTY: preserving existing CSV".into())}
  // Independent full RESIN catalog, for offline use only. No Turso/R2 upload.
  // Keep deleted and obsolete entries locally; presentation filters them.
  let resin_sql="SELECT TRIM(CAST(ENTRYNO AS VARCHAR(24))), COALESCE(TRIM(CAST(PARTSNO AS VARCHAR(80))),''), COALESCE(TRIM(CAST(PARTSNAME AS VARCHAR(255))),''), COALESCE(TRIM(CAST(DELETEFLG AS VARCHAR(8))),'0') FROM RESIN ORDER BY ENTRYNO";
  let resin_rows:Vec<(String,String,String,String)>=super::firebird_link::query(db,resin_sql,())
-  .map_err(|e|format!("RESIN_QUERY_FAILED {e}"))?;
+  .map_err(|e|super::firebird_link::ReadProblem::with_context(e,"RESIN_QUERY_FAILED"))?;
  if resin_rows.is_empty(){return Err("RESIN_EMPTY: preserving existing catalog".into())}
  Ok(CatalogRows{rows,resin_rows})
 }

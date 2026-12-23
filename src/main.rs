@@ -275,20 +275,19 @@ fn connect_firebird(c: &Config, password: &str) -> Result<rsfbclient::SimpleConn
 }
 fn firebird_cycle<T>(
     link: &mut FirebirdLink<rsfbclient::SimpleConnection>, c: &Config, password: &str,
-    grant: &Lease, apply_read_backoff: bool, read: impl FnOnce(&mut rsfbclient::SimpleTransaction<'_>) -> Result<T,String>,
+    grant: &Lease, read: impl FnOnce(&mut rsfbclient::SimpleTransaction<'_>) -> Result<T,firebird_link::ReadProblem>,
 ) -> Result<T,FirebirdPollError> {
-    link.run(grant.epoch, apply_read_backoff, || grant.valid(&c.agent_id) && !core_drain_requested(),
+    link.run(grant.epoch, || grant.valid(&c.agent_id) && !core_drain_requested(),
         std::time::Instant::now, || connect_firebird(c,password), |db| firebird_link::transaction(db,read))
 }
-fn read_from_db(db: &mut impl Queryable) -> Result<Value, String> {
+fn read_from_db(db: &mut impl Queryable) -> Result<Value, firebird_link::ReadProblem> {
     // One schema probe only when the process cache is cold; warm polls run the unchanged data SELECT.
     static SCHEMA_FLAGS: std::sync::OnceLock<(bool, bool, bool)> = std::sync::OnceLock::new();
     let (has_mend, has_pick, has_today) = match SCHEMA_FLAGS.get().copied() {
         Some(flags) => { firebird_link::record_cache(true); flags },
         None => {
             firebird_link::record_cache(false);
-            let rows: Vec<(i64, i64, i64)> = firebird_link::query(db,firebird_query_opt::REALTIME_SCHEMA_SQL, ())
-                .map_err(|e| e.to_string())?;
+            let rows: Vec<(i64, i64, i64)> = firebird_link::query(db,firebird_query_opt::REALTIME_SCHEMA_SQL, ())?;
             let flags = firebird_query_opt::schema_flags(rows.first().copied());
             let _ = SCHEMA_FLAGS.set(flags);
             flags
@@ -329,7 +328,7 @@ fn read_from_db(db: &mut impl Queryable) -> Result<Value, String> {
          ORDER BY W.MACHINENO"
     );
     type Row = (String,String,String,String,String,String,String,String,String,String,String,String,String);
-    let rows: Vec<Row> = firebird_link::query(db,&sql, ()).map_err(|e| e.to_string())?;
+    let rows: Vec<Row> = firebird_link::query(db,&sql, ())?;
     let qty = |s: &str| s.trim().parse::<i64>().unwrap_or(0).max(0);
     let mut result: BTreeMap<i32, Value> = BTreeMap::new();
     for (machine, order, status, product, tool_no, mold, good, bad_pair, staff, plan, cycle, scheduled_end, pick) in rows {
@@ -892,7 +891,7 @@ fn run(c: Config) -> Result<(), String> {
                     }
                 };
                 let read_started=std::time::Instant::now();
-                let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&read_grant,true,|db|read_from_db(db));
+                let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&read_grant,|db|read_from_db(db));
                 let elapsed=read_started.elapsed();
                 last_data_poll=Some(std::time::Instant::now());
                 if matches!(result,Err(FirebirdPollError::Fenced)) || !read_grant.valid(&c.agent_id) || core_drain_requested() {
@@ -959,7 +958,7 @@ fn run(c: Config) -> Result<(), String> {
                             let started=std::time::Instant::now();
                             schedule_ran=true;
                             let materials=materials::schedule_material_profiles();
-                            let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&grant,false,
+                            let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&grant,
                                 |db|schedule::collect_from_db(db,&materials));
                             let elapsed=started.elapsed();
                             schedule_budget.finish(elapsed);
@@ -1008,7 +1007,7 @@ fn run(c: Config) -> Result<(), String> {
                     match acquire(&c,&coordinator_token) {
                     Ok(Some(grant)) if grant.epoch==lease.epoch=>{
                     let started=std::time::Instant::now();
-                    let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&grant,false,|db|materials::read_catalog(db));
+                    let result=firebird_cycle(&mut firebird_conn,&c,&db_password,&grant,|db|materials::read_catalog(db));
                     if matches!(result,Err(FirebirdPollError::Fenced)) || !grant.valid(&c.agent_id) {
                         firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                         continue

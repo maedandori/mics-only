@@ -16,9 +16,11 @@ pub(crate) enum Mode{Fresh,Persistent}
 #[serde(rename_all="snake_case")]
 pub(crate) enum Role{Active,Standby}
 #[derive(Clone,Copy)]
+pub(crate) enum TransactionOutcome{Committed,RolledBack,BeginFailed,CommitFailed,RollbackFailed}
+#[derive(Clone,Copy)]
 pub(crate) enum Event{
-    Mode(Mode),Role(Role),Opened{reconnect:bool},OpenFailed{timeout:bool},Closed,
-    Sql{elapsed:Duration,ok:bool,timeout:bool},Transaction{ok:bool},
+    Mode(Mode),Role(Role),Opened{reconnect:bool,elapsed:Duration},OpenFailed{timeout:bool,elapsed:Duration},Closed,
+    Sql{elapsed:Duration,ok:bool,timeout:bool},Transaction{outcome:TransactionOutcome,elapsed:Duration,timeout:bool},
     Realtime{elapsed:Duration,ok:bool},Cache{hit:bool},
 }
 #[derive(Clone,Default,Serialize,Deserialize)]
@@ -26,36 +28,73 @@ struct State{
     updated_ms:i64,mode:Option<Mode>,role:Option<Role>,connected:Option<bool>,connected_since_ms:Option<i64>,
 }
 #[derive(Default,Serialize,Deserialize)]
+#[serde(default)] // legacy JSONL frames have no newer duration counters
 struct Bucket{
     opens:u64,open_failures:u64,reconnects:u64,sql:u64,sql_failures:u64,
     sql_ms:u64,sql_bins:[u64;13],transactions_ok:u64,transactions_failed:u64,
     realtime:u64,realtime_failed:u64,realtime_ms:u64,timeouts:u64,cache_hits:u64,cache_misses:u64,
+    closes:u64,
+    attach_timed:u64,attach_ms:u64,attach_bins:[u64;13],
+    tx_timed:u64,tx_ms:u64,tx_bins:[u64;13],tx_begun:u64,tx_ended:u64,tx_uncertain:u64,tx_rolled_back:u64,
+    realtime_timed:u64,realtime_bins:[u64;13],
 }
 fn plus(target:&mut u64,n:u64){*target=target.saturating_add(n)}
 fn ms(d:Duration)->u64{d.as_millis().try_into().unwrap_or(u64::MAX)}
+fn histogram(bins:&mut [u64;13],elapsed:u64){
+    let slot=BOUNDS.iter().position(|limit|elapsed<=*limit).unwrap_or(BOUNDS.len());
+    plus(&mut bins[slot],1);
+}
+// nearest-rank upper bound, not a fabricated exact percentile. Omit a
+// percentile when sample count is small or it lies in the overflow bin.
+fn percentile(bins:&[u64;13],count:u64,tail_divisor:u64)->Option<u64>{
+    if count<tail_divisor{return None}
+    let target=count-count/tail_divisor;
+    let mut total=0_u64;
+    for (n,limit) in bins.iter().zip(BOUNDS){
+        plus(&mut total,*n);if total>=target{return Some(limit)}
+    }
+    None
+}
 impl Bucket{
     fn merge(&mut self,b:&Self){
         for (a,v) in [(&mut self.opens,b.opens),(&mut self.open_failures,b.open_failures),
             (&mut self.reconnects,b.reconnects),(&mut self.sql,b.sql),(&mut self.sql_failures,b.sql_failures),
             (&mut self.sql_ms,b.sql_ms),(&mut self.transactions_ok,b.transactions_ok),(&mut self.transactions_failed,b.transactions_failed),
             (&mut self.realtime,b.realtime),(&mut self.realtime_failed,b.realtime_failed),(&mut self.realtime_ms,b.realtime_ms),
-            (&mut self.timeouts,b.timeouts),(&mut self.cache_hits,b.cache_hits),(&mut self.cache_misses,b.cache_misses)]{plus(a,v)}
+            (&mut self.timeouts,b.timeouts),(&mut self.cache_hits,b.cache_hits),(&mut self.cache_misses,b.cache_misses),
+            (&mut self.closes,b.closes),(&mut self.attach_timed,b.attach_timed),(&mut self.attach_ms,b.attach_ms),
+            (&mut self.tx_timed,b.tx_timed),(&mut self.tx_ms,b.tx_ms),(&mut self.tx_begun,b.tx_begun),
+            (&mut self.tx_ended,b.tx_ended),(&mut self.tx_uncertain,b.tx_uncertain),(&mut self.tx_rolled_back,b.tx_rolled_back),
+            (&mut self.realtime_timed,b.realtime_timed)]{plus(a,v)}
         for (a,v) in self.sql_bins.iter_mut().zip(b.sql_bins){plus(a,v)}
-    }
-    fn p95(&self)->Option<u64>{
-        if self.sql<20{return None}
-        let target=self.sql-self.sql/20;
-        let mut total=0_u64;
-        for (n,limit) in self.sql_bins.iter().zip(BOUNDS){plus(&mut total,*n);if total>=target{return Some(limit)}}
-        None // overflow bin: report unavailable, not a made-up 10s value
+        for (a,v) in self.attach_bins.iter_mut().zip(b.attach_bins){plus(a,v)}
+        for (a,v) in self.tx_bins.iter_mut().zip(b.tx_bins){plus(a,v)}
+        for (a,v) in self.realtime_bins.iter_mut().zip(b.realtime_bins){plus(a,v)}
     }
     fn json(&self)->Value{json!({
         "opens":self.opens,"open_failures":self.open_failures,"reconnects":self.reconnects,
+        "attachment_attempts":self.opens.saturating_add(self.open_failures),
         "sql":self.sql,"sql_failures":self.sql_failures,
-        "sql_avg_ms":(self.sql>0).then(||self.sql_ms as f64/self.sql as f64),"sql_p95_bound_ms":self.p95(),
+        "sql_avg_ms":(self.sql>0).then(||self.sql_ms as f64/self.sql as f64),
+        "sql_p95_bound_ms":percentile(&self.sql_bins,self.sql,20),
+        "sql_p99_bound_ms":percentile(&self.sql_bins,self.sql,100),
+        "closes":self.closes,
+        "attachment_timed_samples":self.attach_timed,
+        "attachment_avg_ms":(self.attach_timed>0).then(||self.attach_ms as f64/self.attach_timed as f64),
+        "attachment_p95_bound_ms":percentile(&self.attach_bins,self.attach_timed,20),
+        "attachment_p99_bound_ms":percentile(&self.attach_bins,self.attach_timed,100),
         "transactions_ok":self.transactions_ok,"transactions_failed":self.transactions_failed,
+        "transaction_begun":self.tx_begun,"transaction_ended":self.tx_ended,
+        "transaction_rolled_back":self.tx_rolled_back,"transaction_uncertain":self.tx_uncertain,
+        "transaction_timed_samples":self.tx_timed,
+        "transaction_avg_ms":(self.tx_timed>0).then(||self.tx_ms as f64/self.tx_timed as f64),
+        "transaction_p95_bound_ms":percentile(&self.tx_bins,self.tx_timed,20),
+        "transaction_p99_bound_ms":percentile(&self.tx_bins,self.tx_timed,100),
         "realtime":self.realtime,"realtime_failed":self.realtime_failed,
         "realtime_avg_ms":(self.realtime>0).then(||self.realtime_ms as f64/self.realtime as f64),
+        "realtime_timed_samples":self.realtime_timed,
+        "realtime_p95_bound_ms":percentile(&self.realtime_bins,self.realtime_timed,20),
+        "realtime_p99_bound_ms":percentile(&self.realtime_bins,self.realtime_timed,100),
         "timeouts":self.timeouts,"cache_hits":self.cache_hits,"cache_misses":self.cache_misses,
         "cache_hit_rate":(self.cache_hits>0||self.cache_misses>0)
             .then(||self.cache_hits as f64/(self.cache_hits as f64+self.cache_misses as f64)),
@@ -106,25 +145,43 @@ impl Recorder{
             match *event{
                 Event::Mode(mode)=>self.state.mode=Some(mode),
                 Event::Role(role)=>self.state.role=Some(role),
-                Event::Opened{reconnect}=>{
+                Event::Opened{reconnect,elapsed}=>{
                     plus(&mut b.opens,1);if reconnect{plus(&mut b.reconnects,1)}
+                    let elapsed=ms(elapsed);plus(&mut b.attach_timed,1);plus(&mut b.attach_ms,elapsed);histogram(&mut b.attach_bins,elapsed);
                     self.state.connected=Some(true);self.state.connected_since_ms=Some(wall_ms);
                 }
-                Event::Closed=>{self.state.connected=Some(false);self.state.connected_since_ms=None;}
-                Event::OpenFailed{timeout}=>{
+                Event::Closed=>{plus(&mut b.closes,1);self.state.connected=Some(false);self.state.connected_since_ms=None;}
+                Event::OpenFailed{timeout,elapsed}=>{
                     plus(&mut b.open_failures,1);if timeout{plus(&mut b.timeouts,1)}
+                    let elapsed=ms(elapsed);plus(&mut b.attach_timed,1);plus(&mut b.attach_ms,elapsed);histogram(&mut b.attach_bins,elapsed);
                     self.state.connected=Some(false);self.state.connected_since_ms=None;
                 }
                 Event::Sql{elapsed,ok,timeout}=>{
                     let elapsed=ms(elapsed);plus(&mut b.sql,1);plus(&mut b.sql_ms,elapsed);
-                    let slot=BOUNDS.iter().position(|limit|elapsed<=*limit).unwrap_or(BOUNDS.len());
-                    plus(&mut b.sql_bins[slot],1);
+                    histogram(&mut b.sql_bins,elapsed);
                     if !ok{plus(&mut b.sql_failures,1)}if timeout{plus(&mut b.timeouts,1)}
                 }
-                Event::Transaction{ok:true}=>plus(&mut b.transactions_ok,1),
-                Event::Transaction{ok:false}=>plus(&mut b.transactions_failed,1),
+                Event::Transaction{outcome,elapsed,timeout}=>{
+                    let elapsed=ms(elapsed);plus(&mut b.tx_timed,1);plus(&mut b.tx_ms,elapsed);histogram(&mut b.tx_bins,elapsed);
+                    if timeout{plus(&mut b.timeouts,1)}
+                    match outcome{
+                        TransactionOutcome::Committed=>{
+                            plus(&mut b.transactions_ok,1);plus(&mut b.tx_begun,1);plus(&mut b.tx_ended,1);
+                        }
+                        TransactionOutcome::RolledBack=>{
+                            plus(&mut b.transactions_failed,1);plus(&mut b.tx_begun,1);plus(&mut b.tx_ended,1);plus(&mut b.tx_rolled_back,1);
+                        }
+                        TransactionOutcome::BeginFailed=>{
+                            plus(&mut b.transactions_failed,1);plus(&mut b.tx_uncertain,1);
+                        }
+                        TransactionOutcome::CommitFailed|TransactionOutcome::RollbackFailed=>{
+                            plus(&mut b.transactions_failed,1);plus(&mut b.tx_begun,1);plus(&mut b.tx_uncertain,1);
+                        }
+                    }
+                }
                 Event::Realtime{elapsed,ok}=>{
-                    plus(&mut b.realtime,1);plus(&mut b.realtime_ms,ms(elapsed));
+                    let elapsed=ms(elapsed);plus(&mut b.realtime,1);plus(&mut b.realtime_ms,elapsed);
+                    plus(&mut b.realtime_timed,1);histogram(&mut b.realtime_bins,elapsed);
                     if !ok{plus(&mut b.realtime_failed,1)}
                 }
                 Event::Cache{hit:true}=>plus(&mut b.cache_hits,1),
@@ -212,11 +269,11 @@ mod tests{
         let mut r=Recorder{dir:Some(dir.clone()),..Recorder::default()};
         let tick=Instant::now();
         let t=42i64*3600*1000;
-        r.apply(&[Event::Mode(Mode::Persistent),Event::Role(Role::Active),Event::Opened{reconnect:false}],t,tick);
+        r.apply(&[Event::Mode(Mode::Persistent),Event::Role(Role::Active),Event::Opened{reconnect:false,elapsed:Duration::from_millis(5)}],t,tick);
         let sample=[Event::Sql{elapsed:Duration::from_millis(120),ok:true,timeout:false}];
         for i in 0..20{r.apply(&sample,t+i*1000,tick+Duration::from_secs(i as u64))}
         assert_eq!(render(&dir,1,chrono::DateTime::from_timestamp_millis(t+20_000).unwrap())["totals"]["sql"],0);
-        r.apply(&[Event::Transaction{ok:true},Event::Cache{hit:true},Event::Cache{hit:false}],
+        r.apply(&[Event::Transaction{outcome:TransactionOutcome::Committed,elapsed:Duration::from_millis(25),timeout:false},Event::Cache{hit:true},Event::Cache{hit:false}],
             t+30_000,tick+Duration::from_secs(30));
         let snapshot=render(&dir,1,chrono::DateTime::from_timestamp_millis(t+40_000).unwrap());
         assert_eq!(snapshot["totals"]["sql"],20);assert_eq!(snapshot["totals"]["sql_avg_ms"],120.0);
@@ -232,9 +289,9 @@ mod tests{
     fn timeout_and_failure_totals_need_real_events(){
         let tick=Instant::now();
         let mut r=Recorder::default();
-        r.apply(&[Event::Opened{reconnect:true},Event::OpenFailed{timeout:true},
+        r.apply(&[Event::Opened{reconnect:true,elapsed:Duration::from_millis(5)},Event::OpenFailed{timeout:true,elapsed:Duration::from_secs(1)},
             Event::Closed,Event::Sql{elapsed:Duration::from_secs(12),ok:false,timeout:false},
-            Event::Realtime{elapsed:Duration::from_millis(32),ok:false},Event::Transaction{ok:false}],
+            Event::Realtime{elapsed:Duration::from_millis(32),ok:false},Event::Transaction{outcome:TransactionOutcome::RollbackFailed,elapsed:Duration::from_millis(88),timeout:false}],
             42i64*3600*1000,tick);
         let b=r.pending.json();
         assert_eq!(b["opens"],1);assert_eq!(b["open_failures"],1);assert_eq!(b["reconnects"],1);
@@ -242,4 +299,33 @@ mod tests{
         assert_eq!(b["realtime_failed"],1);assert_eq!(b["realtime_avg_ms"],32.0);
         assert_eq!(b["sql_p95_bound_ms"],Value::Null);assert_eq!(b["cache_hit_rate"],Value::Null)
     }
+    #[test]
+    fn percentile_bounds_and_legacy_frames_do_not_invent_samples(){
+        let old:Bucket=serde_json::from_value(json!({"sql":20,"sql_ms":2400,"sql_bins":[0,0,0,0,0,0,20,0,0,0,0,0,0],"transactions_ok":20,"realtime":20})).unwrap();
+        assert_eq!(old.json()["sql_p95_bound_ms"],250);
+        assert_eq!(old.json()["sql_p99_bound_ms"],Value::Null);
+        assert_eq!(old.json()["attachment_avg_ms"],Value::Null);
+        assert_eq!(old.json()["transaction_avg_ms"],Value::Null);
+        let mut r=Recorder::default();
+        for i in 0..100u64{
+            let delay=Duration::from_millis(if i==99{250}else{20});
+            r.apply(&[Event::Sql{elapsed:delay,ok:true,timeout:false},
+                Event::Transaction{outcome:TransactionOutcome::Committed,elapsed:delay,timeout:false},
+                Event::Realtime{elapsed:delay,ok:true}],
+                42i64*3600*1000,Instant::now());
+        }
+        let mut mixed=old;
+        mixed.merge(&r.pending);
+        let b=mixed.json();
+        assert_eq!(b["transaction_timed_samples"],100);
+        assert_eq!(b["transaction_begun"],100);
+        assert_eq!(b["transaction_ended"],100);
+        assert_eq!(b["transaction_avg_ms"],22.3);
+        assert_eq!(b["transaction_p95_bound_ms"],20);
+        assert_eq!(b["transaction_p99_bound_ms"],20);
+        assert_eq!(b["realtime_p99_bound_ms"],20);
+        let mut overflow=[0;13];overflow[12]=100;
+        assert_eq!(percentile(&overflow,100,100),None);
+    }
+
 }
