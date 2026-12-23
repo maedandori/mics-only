@@ -84,7 +84,7 @@ fn parse_plan_quantity(raw:&str)->Option<i64>{
  integer.parse::<i64>().ok().filter(|n|*n>=0&&*n<=9_007_199_254_740_991)
 }
 
-fn read(db:&mut impl Queryable,first:&str,end:&str,materials:&BTreeMap<String,super::materials::MaterialProfile>)->Result<Vec<Value>,String>{
+fn read(db:&mut impl Queryable,first:&str,end:&str,materials:&BTreeMap<String,super::materials::MaterialProfile>)->Result<Vec<Value>,super::firebird_link::ReadProblem>{
  static SCHEDULE_FIELDS:std::sync::OnceLock<(BTreeSet<String>,Vec<String>)>=std::sync::OnceLock::new();
  let (known,extra)=match SCHEDULE_FIELDS.get(){
   Some(fields)=>{super::firebird_link::record_cache(true);fields.clone()},
@@ -92,18 +92,18 @@ fn read(db:&mut impl Queryable,first:&str,end:&str,materials:&BTreeMap<String,su
    super::firebird_link::record_cache(false);
    let fields:Vec<(String,i64,i64)>=super::firebird_link::query(db,
     "SELECT TRIM(RF.RDB$FIELD_NAME),CAST(F.RDB$FIELD_TYPE AS BIGINT),CAST(COALESCE(F.RDB$CHARACTER_LENGTH,F.RDB$FIELD_LENGTH,0) AS BIGINT) FROM RDB$RELATION_FIELDS RF JOIN RDB$FIELDS F ON F.RDB$FIELD_NAME=RF.RDB$FIELD_SOURCE WHERE RF.RDB$RELATION_NAME='SCHEDULE' AND COALESCE(F.RDB$DIMENSIONS,0)=0",()
-   ).map_err(|e|e.to_string())?;
+   )?;
    let known:BTreeSet<String>=fields.iter().map(|(f,_,_)|f.to_ascii_uppercase()).collect();
    let extra:Vec<String>=fields.into_iter().map(|(f,t,l)|(f.to_ascii_uppercase(),t,l)).filter(|(f,t,l)|export_business_column(f,*t,*l)).map(|(f,_,_)|f).collect::<BTreeSet<_>>().into_iter().collect();
    for field in ["MACHINENO","MACHINESEQ","MORDERNO","PARTSNO","PARTSNAME","TOOLENTRYNO","MSTART","MEND","DELETEFLG","CALCQTYMREMAIN"]{
-    if !known.contains(field){return Err(format!("SCHEDULE missing {field}; keeping previous D1 snapshot"))}
+    if !known.contains(field){return Err(format!("SCHEDULE missing {field}; keeping previous D1 snapshot").into())}
    }
    let _=SCHEDULE_FIELDS.set((known.clone(),extra.clone()));
    (known,extra)
   }
  };
  for field in ["MACHINENO","MACHINESEQ","MORDERNO","PARTSNO","PARTSNAME","TOOLENTRYNO","MSTART","MEND","DELETEFLG","CALCQTYMREMAIN"]{
-  if !known.contains(field){return Err(format!("SCHEDULE missing {field}; keeping previous D1 snapshot"))}
+  if !known.contains(field){return Err(format!("SCHEDULE missing {field}; keeping previous D1 snapshot").into())}
  }
  static MORDER_FIELDS:std::sync::OnceLock<BTreeSet<String>>=std::sync::OnceLock::new();
  let morder_known=match MORDER_FIELDS.get(){
@@ -112,7 +112,7 @@ fn read(db:&mut impl Queryable,first:&str,end:&str,materials:&BTreeMap<String,su
    super::firebird_link::record_cache(false);
    let fields:Vec<(String,)>=super::firebird_link::query(db,
     "SELECT TRIM(RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME='MORDER'",()
-   ).map_err(|e|e.to_string())?;
+   )?;
    let set:BTreeSet<String>=fields.into_iter().map(|(f,)|f.to_ascii_uppercase()).collect();
    let _=MORDER_FIELDS.set(set.clone());
    set
@@ -146,17 +146,17 @@ fn read(db:&mut impl Queryable,first:&str,end:&str,materials:&BTreeMap<String,su
   WHERE COALESCE(S.DELETEFLG,0)=0 AND S.MACHINENO IN (5,6,7,8,10,11,12,13,14,15,16,17,18,19) \
   AND S.MSTART < TIMESTAMP '{end}' AND (S.MEND >= TIMESTAMP '{first}' OR S.MSTART >= TIMESTAMP '{first}') \
   ORDER BY S.MACHINENO,S.MSTART,S.MACHINESEQ,S.MORDERNO");
- let rows:Vec<Row>=super::firebird_link::query(db,&sql,()).map_err(|e|e.to_string())?;
+ let rows:Vec<Row>=super::firebird_link::query(db,&sql,())?;
  if rows.len()>20000{return Err("Schedule exceeds local cache limit".into())}
  let mut out=Vec::new();
  let mut mapped=0usize;
  for row in rows{
-  let get=|i:usize|row.get::<String>(i).map_err(|e|e.to_string());
+  let get=|i:usize|row.get::<String>(i);
   let (machine,sequence,order,product,parts_no,entry,mold_no,mold_name,color,start,end,qty_pair)=
    (get(0)?,get(1)?,get(2)?,get(3)?,get(4)?,get(5)?,get(6)?,get(7)?,get(8)?,get(9)?,get(10)?,get(11)?);
   let mut firebird_fields=BTreeMap::new();
   for (i,name) in extra.iter().enumerate(){
-   if let Some(value)=row.get::<Option<String>>(12+i).map_err(|e|e.to_string())?{
+   if let Some(value)=row.get::<Option<String>>(12+i)?{
     let value=value.trim();
     if !value.is_empty(){firebird_fields.insert(name.clone(),value.to_owned());}
    }
@@ -200,7 +200,7 @@ fn read(db:&mut impl Queryable,first:&str,end:&str,materials:&BTreeMap<String,su
 pub fn local_path()->PathBuf {
     super::local_web::default_snapshot_path().with_file_name("schedule-local.json")
 }
-pub fn collect_from_db(db:&mut impl Queryable,materials:&BTreeMap<String,super::materials::MaterialProfile>)->Result<Value,String>{
+pub fn collect_from_db(db:&mut impl Queryable,materials:&BTreeMap<String,super::materials::MaterialProfile>)->Result<Value,super::firebird_link::ReadProblem>{
     let (from,_to,local_end)=window();
     let sampled_at=Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true);
     let rows=read(db,&from,&local_end,materials)?;
