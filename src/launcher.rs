@@ -5,9 +5,11 @@
 mod credentials;
 #[cfg(any(windows,test))]
 mod cleanup;
+#[cfg(any(windows,test))]
+mod restart_budget;
 #[cfg(windows)]
 mod windows {
-    use super::credentials;
+    use super::{credentials,restart_budget::{RestartBudget,RESTART_COOLDOWN}};
     use serde::{Deserialize,Serialize};
     use serde_json::{json,Value};
     use sha2::{Digest,Sha256};
@@ -401,6 +403,7 @@ mod windows {
         let mut state=load_state(&root)?;
         let mut child:Option<Child>=None;
         let mut failures=0u32;
+        let mut restart_budget=RestartBudget::default();
         let mut start_at=Instant::now();
         let mut next_restart=Instant::now();
         let mut next_presence=Instant::now();
@@ -458,7 +461,9 @@ mod windows {
                 if !matches!(c.try_wait(),Ok(None)){
                     log(&root,"CORE_EXITED");let _=c.wait();child=None;stable_since=None;
                     failures=if state.previous.as_ref().is_some_and(|p|p.version!=state.active.version){failures.saturating_add(1)}else if start_at.elapsed()>Duration::from_secs(120){1}else{failures.saturating_add(1)};
-                    next_restart=Instant::now()+Duration::from_secs((5u64*failures as u64).min(60));
+                    let now=Instant::now();
+                    if restart_budget.record_failure(now){log(&root,&format!("CORE_RESTART_LOOP_COOLDOWN seconds={}",RESTART_COOLDOWN.as_secs()));}
+                    next_restart=now+Duration::from_secs((5u64*failures as u64).min(60));
                 }
             }
             if child.is_none(){
@@ -473,12 +478,21 @@ mod windows {
                         persist(&root,&restored)?;state=restored;
                         if state.active.version!=failed{let _=fs::write(&blocked,&failed);}log(&root,"CORE_RECOVERED_PREVIOUS");
                         failures=0;
+                        // A retained slot gets its normal recovery attempt immediately
+                        // when the ordinary restart delay expires.
+                        restart_budget.reset();
                     }
                 }
-                if Instant::now()>=next_restart{
+                let now=Instant::now();
+                if now>=next_restart&&restart_budget.can_start(now){
                     match launch(&root,&job,&state.active,None){
                         Ok(c)=>{child=Some(c);start_at=Instant::now();last_health=start_at;last_ready=start_at;log(&root,"CORE_STARTED");}
-                        Err(e)=>{log(&root,&format!("CORE_START_FAILED {e}"));failures=failures.saturating_add(1);next_restart=Instant::now()+Duration::from_secs(30);}
+                        Err(e)=>{
+                            log(&root,&format!("CORE_START_FAILED {e}"));failures=failures.saturating_add(1);
+                            let now=Instant::now();
+                            if restart_budget.record_failure(now){log(&root,&format!("CORE_RESTART_LOOP_COOLDOWN seconds={}",RESTART_COOLDOWN.as_secs()));}
+                            next_restart=now+Duration::from_secs(30);
+                        }
                     }
                 }
             }
@@ -579,7 +593,7 @@ mod windows {
                                             if p!=marker && p.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("core-promoted-")){let _=fs::remove_file(p);}
                                         }
                                     }
-                                    failures=0;start_at=Instant::now();last_health=start_at;last_ready=start_at;stable_since=None;
+                                    failures=0;restart_budget.reset();start_at=Instant::now();last_health=start_at;last_ready=start_at;stable_since=None;
                                     log(&root,"CORE_UPDATE_SUCCESS");
                                 }
                             }

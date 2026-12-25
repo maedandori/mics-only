@@ -591,7 +591,14 @@ fn drain_presence(inbox:&PresenceInbox,local:&local_web::LocalState){
 }
 // One bounded latest-only slot: cloud ACKs cannot block local production reads.
 // Lease validity is checked here and again by the server.
-struct CloudJob{lease:Lease,machines:Vec<Value>,sampled_at:String,now_ms:i64}
+struct CloudJob{lease:Lease,machines:Vec<Value>,sampled_at:String,now_ms:i64,sampled_monotonic_at:std::time::Instant}
+const REALTIME_QUEUE_MAX_AGE:Duration=Duration::from_secs(15);
+fn realtime_job_fresh(sample_ms:i64,sample_at:std::time::Instant,wall_now_ms:i64,now:std::time::Instant)->bool{
+    // Both guards apply only to local job expiry. Server lease fencing and
+    // payload sample timestamps continue to use the existing wire contract.
+    wall_now_ms.saturating_sub(sample_ms)<=REALTIME_QUEUE_MAX_AGE.as_millis() as i64
+        && now.saturating_duration_since(sample_at)<=REALTIME_QUEUE_MAX_AGE
+}
 type CloudJobs=std::sync::Arc<(std::sync::Mutex<Option<CloudJob>>,std::sync::Condvar)>;
 fn submit_cloud_job(jobs:&CloudJobs,job:CloudJob){
     if let Ok(mut slot)=jobs.0.lock(){*slot=Some(job);jobs.1.notify_one();}
@@ -612,7 +619,7 @@ fn start_cloud_upload(c:Config,token:String,local:local_web::LocalState)->CloudJ
                 let Ok(mut slot)=input.1.wait_while(slot,|s|s.is_none()) else{return};
                 match slot.take(){Some(j)=>j,None=>continue}
             };
-            if !job.lease.valid(&c.agent_id)||Utc::now().timestamp_millis().saturating_sub(job.now_ms)>15000{continue}
+            if !job.lease.valid(&c.agent_id)||!realtime_job_fresh(job.now_ms,job.sampled_monotonic_at,Utc::now().timestamp_millis(),std::time::Instant::now()){continue}
             if epoch!=Some(job.lease.epoch){
                 epoch=Some(job.lease.epoch);persisted.clear();live.clear();last_persist=None;last_live=None;
             }
@@ -922,6 +929,7 @@ fn run(c: Config) -> Result<(), String> {
                         } else {
                             production_ready=true;
                             let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&data).unwrap_or_default()));
+                            let sampled_monotonic_at=std::time::Instant::now();
                             let now = Utc::now();
                             let now_rfc3339 = now.to_rfc3339();
                             let now_ms = now.timestamp_millis();
@@ -934,7 +942,7 @@ fn run(c: Config) -> Result<(), String> {
                             }
                             let machines_slice=data["machines"].as_array().cloned().unwrap_or_default();
                             if read_grant.valid(&c.agent_id) && !core_drain_requested(){
-                                submit_cloud_job(&cloud_jobs,CloudJob{lease:read_grant,machines:machines_slice,sampled_at:now_rfc3339,now_ms});
+                                submit_cloud_job(&cloud_jobs,CloudJob{lease:read_grant,machines:machines_slice,sampled_at:now_rfc3339,now_ms,sampled_monotonic_at});
                             } else {
                                 firebird_conn.release();clear_cloud_job(&cloud_jobs);schedule_uploads.set_epoch(0);
                             }
@@ -1274,6 +1282,13 @@ mod tests {
     #[test] fn empty_lease_is_not_valid() {
         let l = Lease {granted:true, epoch:1, lease_token:"".into(), expires_at:"2099-01-01T00:00:00Z".into(), retry_after_ms:0};
         assert!(!l.valid("backup"));
+    }
+    #[test] fn realtime_queue_expiry_survives_a_backwards_wall_clock_jump(){
+        let at=std::time::Instant::now();
+        assert!(realtime_job_fresh(30_000,at,31_000,at+Duration::from_secs(1)));
+        assert!(realtime_job_fresh(30_000,at,45_000,at+Duration::from_secs(15)));
+        assert!(!realtime_job_fresh(30_000,at,29_000,at+Duration::from_millis(15_001)));
+        assert!(!realtime_job_fresh(30_000,at,45_001,at+Duration::from_secs(1)));
     }
     #[test] fn schedule_worker_queue_is_bounded_and_submission_never_waits_for_network(){
         let (tx,rx)=std::sync::mpsc::sync_channel::<ScheduleJob>(1);
