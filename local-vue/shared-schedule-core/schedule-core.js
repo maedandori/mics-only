@@ -50,17 +50,18 @@ export function transitionTypes(previous,next){
  if(!moldChanged&&next.hasMold&&previous.partsNo&&next.partsNo&&previous.partsNo!==next.partsNo&&
     previous.resinCode&&next.resinCode&&previous.resinCode!==next.resinCode)types.push('樹脂替え');
  if(moldChanged){if(next.stamp)types.push('刻印確認');}
- // Same physical mold: a product-code transition involving 丸穴 requires
- // a stamp swap in either direction, regardless of the named stamp.
- // Older rows without product codes can use distinct product names; the
- // positional legacy detector lacks previous product identity, so retain
- // its stamp-difference fallback only when identity is unavailable.
- else if(next.hasMold&&[previous.moldAlias,next.moldAlias].some(alias=>normalizeColorText(alias)==='丸穴')){
-  const a=String(previous.partsNo??'').trim(),b=String(next.partsNo??'').trim();
-  const oldName=normalizeColorText(previous.productName),newName=normalizeColorText(next.productName);
-  const differentProduct=a&&b?a!==b:oldName&&newName?oldName!==newName:
-   normalizeColorText(previous.stamp)!==normalizeColorText(next.stamp);
-  if(differentProduct)types.push('刻印替え');
+ // Same physical mold: distinct recognized stamp groups qualify on any mold.
+ // Preserve the special 丸穴 rule even when the stamp is absent or unchanged.
+ // Unknown stamps outside 丸穴 are not evidence of installation/removal.
+ else if(next.hasMold){
+  const oldStamp=normalizeColorText(previous.stamp),newStamp=normalizeColorText(next.stamp);
+  const roundHole=[previous.moldAlias,next.moldAlias].some(alias=>normalizeColorText(alias)==='丸穴');
+  if(roundHole||(oldStamp&&newStamp&&oldStamp!==newStamp)){
+   const a=String(previous.partsNo??'').trim(),b=String(next.partsNo??'').trim();
+   const oldName=normalizeColorText(previous.productName),newName=normalizeColorText(next.productName);
+   const differentProduct=a&&b?a!==b:oldName&&newName?oldName!==newName:oldStamp!==newStamp;
+   if(differentProduct)types.push('刻印替え');
+  }
  }
  return types;
 }
